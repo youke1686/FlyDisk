@@ -42,25 +42,56 @@ namespace FlyDisk
         private readonly Func<IReadOnlyList<L2DiskConfig>, string?>? _onL2Committed;
         /// <summary>「模式管理」确认后的回调：和 L2 管理一样立即并入全局配置；返回 null = 成功</summary>
         private readonly Func<IReadOnlyList<DiskModeConfig>, string?>? _onModesCommitted;
+        /// <summary>「校验 L2」回调（由宿主页面注入；独立构造时为 null，按钮隐藏）</summary>
+        private readonly Action? _onVerifyL2;
+        /// <summary>外观模式变更回调（由宿主立即落盘；独立构造时为 null，只预览）</summary>
+        private readonly Action<string>? _onThemeModeChanged;
         private readonly ToolTip _tips = new();
+        private bool _syncingTheme;
+
+        /// <summary>显式像素布局的基线左坐标；窗口变宽时整体居中，避免右侧大片空白。</summary>
+        private readonly Dictionary<Control, int> _baseLefts = new();
+        private bool _layoutReady;
 
         /// <summary>控件登记表（见 <see cref="ILocalizable"/>）：静态文本键 → 控件</summary>
         public Dictionary<string, List<Control>> TextBindings { get; } = new();
 
         public Settings(DiskConfig config,
             Func<IReadOnlyList<L2DiskConfig>, string?>? onL2Committed = null,
-            Func<IReadOnlyList<DiskModeConfig>, string?>? onModesCommitted = null)
+            Func<IReadOnlyList<DiskModeConfig>, string?>? onModesCommitted = null,
+            Action? onVerifyL2 = null,
+            Action<string>? onThemeModeChanged = null)
         {
             InitializeComponent();
             _config = config;
             _onL2Committed = onL2Committed;
             _onModesCommitted = onModesCommitted;
+            _onVerifyL2 = onVerifyL2;
+            _onThemeModeChanged = onThemeModeChanged;
 
             // 界面开关：主页「机械硬盘小知识」（需求 5）
             chkShowTrivia.Checked = _config.ShowTrivia;
 
             // 开机自启（需求 6）：状态在系统任务计划里，不在 config.json 里，所以现场查一次
             chkAutoStart.Checked = AutostartService.IsEnabled();
+
+            // 外观下拉：跟随系统 / 浅色 / 深色
+            FillThemeItems();
+            _syncingTheme = true;
+            try { comboTheme.SelectedIndex = ThemeModeToIndex(_config.ThemeMode); }
+            finally { _syncingTheme = false; }
+            comboTheme.SelectedIndexChanged += (s, e) =>
+            {
+                if (_syncingTheme) return;
+                string mode = IndexToThemeMode(e.Value);
+                _config.ThemeMode = mode;
+                if (_onThemeModeChanged != null) _onThemeModeChanged(mode);
+                else UIThemeHelper.ApplyThemeMode(mode);
+            };
+
+            // 「校验 L2」由宿主注入；没有宿主时隐藏，避免独立构造的窗体出现死按钮
+            btnVerifyL2.Visible = _onVerifyL2 != null;
+            btnVerifyL2.Click += (s, e) => _onVerifyL2?.Invoke();
 
             // 静态文本全部登记在这里（Designer 里的中文初值随后被覆盖）；动态文本走 ApplyDynamicText
             Bind("settings.basicHeader", lblBasicHeader);
@@ -71,30 +102,96 @@ namespace FlyDisk
             Bind("settings.l1Max", lblL1Max);
             Bind("settings.l1NoCap", chkL1NoCap);
             Bind("settings.preheat", chkPreheat);
-            Bind("settings.groupUi", groupBoxUi);
+            Bind("settings.groupUi", cardUi);
             Bind("settings.showTrivia", chkShowTrivia);
             Bind("settings.autoStart", chkAutoStart);
+            Bind("settings.theme", lblTheme);
             Bind("settings.save", btnSave);
             Bind("settings.docs", btnDocs);
-            Bind("settings.groupDisk", groupBoxDisk);
+            Bind("menu.verifyL2", btnVerifyL2);
+            Bind("settings.groupDisk", cardDisk);
             Bind("settings.listenAddress", label2);
             Bind("settings.listenPort", lblListenPort);
             Bind("settings.autoIscsiLogin", chkAutoIscsiLogin);
-            Bind("settings.groupCache", groupBoxCache);
-            Bind("settings.groupSsd", groupBoxSsd);
+            Bind("settings.groupCache", cardCache);
+            Bind("settings.groupSsd", cardSsd);
             Bind("settings.l2Manage", btnL2Manage);
             Bind("settings.modeManage", btnModeManage);
-            Bind("settings.groupAdvancedL1", groupBoxAdvancedL1);
+            Bind("settings.groupAdvancedL1", cardAdvancedL1);
             Bind("settings.evictionWindow", lblEvictionWindow);
             Bind("settings.evictionGrace", lblEvictionGrace);
             Bind("settings.evictionBatch", lblEvictionBatch);
-            Bind("settings.groupAdvancedL2", groupBoxAdvancedL2);
+            Bind("settings.groupAdvancedL2", cardAdvancedL2);
             Bind("settings.ssdConservative", lblSsdConservative);
             Bind("settings.ghostFraction", lblGhostFraction);
 
             LocalizationManager.Apply(this);
             ApplyTooltips();
+            UIThemeHelper.ApplyDpiScale(this);
+            CenterContent();
+            Resize += (s, e) => CenterContent();
         }
+
+        /// <summary>
+        /// 900px 设计宽度在 125% DPI 下会变成 1500px 的宿主，控件会全部挤在左边。
+        /// 这里按窗口宽度把整块内容水平居中（不缩放子控件，避免字号/文字再次变化）。
+        /// </summary>
+        private void CenterContent()
+        {
+            if (!_layoutReady)
+            {
+                foreach (Control control in Controls) _baseLefts[control] = control.Left;
+                _layoutReady = true;
+                if (ClientSize.Width <= 0) return;
+            }
+
+            int contentWidth = (int)Math.Round(900 * DeviceDpi / 96.0);
+            int offset = Math.Max(0, (ClientSize.Width - contentWidth) / 2);
+            foreach ((Control control, int left) in _baseLefts)
+            {
+                if (control.IsDisposed) continue;
+                control.Left = left + offset;
+            }
+        }
+
+        /// <summary>跨屏 DPI 变化：WinForms 已按新 DPI 缩放控件，这里重新按新宽度水平居中。</summary>
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            CenterContent();
+        }
+
+        private void FillThemeItems()
+        {
+            int selected = comboTheme.SelectedIndex;
+            _syncingTheme = true;
+            try
+            {
+                comboTheme.Items.Clear();
+                comboTheme.Items.Add(Locale.T("settings.theme.system"));
+                comboTheme.Items.Add(Locale.T("settings.theme.light"));
+                comboTheme.Items.Add(Locale.T("settings.theme.dark"));
+                comboTheme.SelectedIndex = selected < 0 ? ThemeModeToIndex(_config.ThemeMode) : Math.Clamp(selected, 0, 2);
+            }
+            finally
+            {
+                _syncingTheme = false;
+            }
+        }
+
+        private static int ThemeModeToIndex(string? mode) => ThemeManager.NormalizeThemeMode(mode) switch
+        {
+            ThemeManager.ThemeModeLight => 1,
+            ThemeManager.ThemeModeDark => 2,
+            _ => 0,
+        };
+
+        private static string IndexToThemeMode(int index) => index switch
+        {
+            1 => ThemeManager.ThemeModeLight,
+            2 => ThemeManager.ThemeModeDark,
+            _ => ThemeManager.ThemeModeSystem,
+        };
 
         /// <summary>登记一条「键 → 控件」（一条键可绑多个控件）</summary>
         private void Bind(string key, params Control[] controls)
@@ -112,6 +209,7 @@ namespace FlyDisk
         {
             Text = Locale.T("settings.title");
             // 底部估算与 L2 摘要都含数字，不在 TextBindings 里；切语言时跟着重刷
+            FillThemeItems();
             RefreshL2Summary();
             UpdateMemoryEstimate();
             ApplyTooltips();
@@ -144,12 +242,18 @@ namespace FlyDisk
             _tips.SetToolTip(lblL2Summary, Locale.T("settings.tip.l2Summary"));
             _tips.SetToolTip(btnL2Manage, Locale.T("settings.tip.l2Manage"));
             _tips.SetToolTip(btnModeManage, Locale.T("settings.tip.modeManage"));
+            _tips.SetToolTip(lblTheme, Locale.T("settings.theme.tip"));
+            _tips.SetToolTip(comboTheme, Locale.T("settings.theme.tip"));
         }
 
         private void Settings_Load(object sender, EventArgs e)
         {
+            // 设置页全部换成 AntdUI 控件：加载时统一上色 / 圆角 / 字体（见 UIThemeHelper.cs）。
+            UIThemeHelper.Apply(this);
+            CenterContent();
+
             txtListenAddress.Text = _config.ListenAddress;
-            numListenPort.Value = ClampDecimal(_config.ListenPort, numListenPort.Minimum, numListenPort.Maximum);
+            numListenPort.Value = ClampDecimal(_config.ListenPort, numListenPort.Minimum ?? 1m, numListenPort.Maximum ?? 65535m);
             chkAutoIscsiLogin.Checked = _config.EnableAutoIscsiLogin;
 
             chkEnableCache.Checked = _config.EnableMemoryCache;
@@ -157,9 +261,9 @@ namespace FlyDisk
 
             // 手改过 config.json 时阈值可能越界 / 两条水位互相颠倒：夹到滑块范围内并保证"淘汰线 < 停止线"
             int evictionPercent = Math.Clamp((int)Math.Round(_config.EvictionThreshold * 100),
-                trackEviction.Minimum, trackEviction.Maximum - 1);
+                trackEviction.MinValue, trackEviction.MaxValue - 1);
             int stopPercent = Math.Clamp((int)Math.Round(_config.StopCachingThreshold * 100),
-                trackStop.Minimum + 1, trackStop.Maximum);
+                trackStop.MinValue + 1, trackStop.MaxValue);
             if (evictionPercent >= stopPercent) evictionPercent = stopPercent - 1;
 
             trackEviction.Value = evictionPercent;
@@ -170,21 +274,21 @@ namespace FlyDisk
             decimal maxGiB = _config.L1MaxBytes > 0
                 ? (decimal)_config.L1MaxBytes / (1024m * 1024 * 1024)
                 : 0m;
-            numL1Max.Value = ClampDecimal(maxGiB, numL1Max.Minimum, numL1Max.Maximum);
+            numL1Max.Value = ClampDecimal(maxGiB, numL1Max.Minimum ?? 0m, numL1Max.Maximum ?? 1024m);
             numL1Max.Enabled = !chkL1NoCap.Checked;
 
             numEvictionWindow.Value = ClampDecimal(_config.EvictionWindowSeconds,
-                numEvictionWindow.Minimum, numEvictionWindow.Maximum);
+                numEvictionWindow.Minimum ?? 1m, numEvictionWindow.Maximum ?? 86400m);
             numEvictionGrace.Value = ClampDecimal(_config.EvictionGraceSeconds,
-                numEvictionGrace.Minimum, numEvictionGrace.Maximum);
+                numEvictionGrace.Minimum ?? 0m, numEvictionGrace.Maximum ?? 3600m);
             numEvictionBatch.Value = ClampDecimal(_config.EvictionBatchBlocks,
-                numEvictionBatch.Minimum, numEvictionBatch.Maximum);
+                numEvictionBatch.Minimum ?? 1m, numEvictionBatch.Maximum ?? 65536m);
 
             int conservative = (int)Math.Round(_config.SsdConservativeThreshold * 100);
             trackSsdConservative.Value = Math.Clamp(conservative,
-                trackSsdConservative.Minimum, trackSsdConservative.Maximum);
+                trackSsdConservative.MinValue, trackSsdConservative.MaxValue);
             numGhostFraction.Value = ClampDecimal((decimal)_config.SsdCacheGhostFraction,
-                numGhostFraction.Minimum, numGhostFraction.Maximum);
+                numGhostFraction.Minimum ?? 0m, numGhostFraction.Maximum ?? 4m);
 
 
             RefreshL2Summary();

@@ -35,7 +35,7 @@ namespace FlyDisk
     /// 「生成详细报告」窗口（需求 1）：把版本 / 系统 / 磁盘 / 配置 / 会话 / 日志尾部汇总成一份文本，
     /// 供用户反馈问题时直接贴出来。**序列号只留后 4 位、路径只留盘符**（施工计划决策 7）。
     /// </summary>
-    public sealed class ReportForm : ThemedForm
+    public sealed class ReportForm : AntdUI.Window
     {
         /// <summary>日志尾部行数（够定位问题，又不至于让报告过长）</summary>
         private const int LogTailLines = 120;
@@ -43,55 +43,68 @@ namespace FlyDisk
         private readonly DiskConfig _config;
         private readonly Func<IReadOnlyList<CacheStats>> _snapshots;
 
-        private readonly TextBox _body = new();
-        private readonly Button _refresh = new();
-        private readonly Button _copy = new();
-        private readonly Button _save = new();
-        private readonly Label _status = new();
+        private readonly AntdUI.Input _body = new();
+        private readonly AntdUI.Button _refresh = new();
+        private readonly AntdUI.Button _copy = new();
+        private readonly AntdUI.Button _save = new();
+        private readonly AntdUI.Label _status = new();
+        private readonly AntdUI.PageHeader _header = new();
 
         public ReportForm(DiskConfig config, Func<IReadOnlyList<CacheStats>> snapshots)
         {
             _config = config;
             _snapshots = snapshots;
 
-            AutoScaleDimensions = new SizeF(7F, 17F);
-            AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(820, 660);
-            MinimumSize = new Size(680, 520);
-            FormBorderStyle = FormBorderStyle.Sizable;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(840, 650);
+            MinimumSize = new Size(700, 580);
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             Text = Locale.T("report.title");
+            Icon = AppIcon.Current;
 
             BuildLayout();
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
+            UIThemeHelper.ApplyDpiScale(this);
             RefreshReport();
         }
 
         private void BuildLayout()
         {
-            var top = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(0, 4, 0, 4) };
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Locale.T("report.title");
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响窗口 */ }
+
+            var top = new Panel { Dock = DockStyle.Top, Height = 52, Padding = new Padding(12, 8, 12, 8) };
 
             _refresh.Dock = DockStyle.Left;
-            _refresh.Width = 100;
+            _refresh.Width = 110;
             _refresh.Text = Locale.T("report.refresh");
             _refresh.Click += (s, e) => RefreshReport();
 
             _copy.Dock = DockStyle.Right;
-            _copy.Width = 110;
+            _copy.Width = 120;
             _copy.Text = Locale.T("report.copy");
             _copy.Click += (s, e) =>
             {
-                if (_body.TextLength == 0) return;
-                _body.SelectAll();
-                _body.Copy();
-                _body.SelectionStart = 0;
+                if (string.IsNullOrEmpty(_body.Text)) return;
+                Clipboard.SetText(_body.Text);
                 _status.Text = Locale.T("report.copied");
             };
 
             _save.Dock = DockStyle.Right;
-            _save.Width = 110;
+            _save.Width = 120;
             _save.Text = Locale.T("report.save");
             _save.Click += (s, e) => SaveReport();
 
@@ -103,17 +116,21 @@ namespace FlyDisk
             _body.Multiline = true;
             _body.ReadOnly = true;
             _body.WordWrap = false;
-            _body.ScrollBars = ScrollBars.Both;
-            _body.Font = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            _body.BackColor = ThemeManager.IsDark ? Color.Black : Color.White;
-            _body.ForeColor = ThemeManager.IsDark ? Color.White : Color.Black;
+            _body.AutoScroll = true;
+            _body.Tag = "ui:log";
 
             _status.Dock = DockStyle.Bottom;
-            _status.Height = 24;
+            _status.Height = 72;
+            _status.AutoSize = false;
+            _status.TextMultiLine = true;
+            _status.TextAlign = ContentAlignment.TopLeft;
+            _status.Padding = new Padding(6, 8, 6, 0);
+            _status.Tag = "ui:secondary";
 
             Controls.Add(_body);
             Controls.Add(_status);
             Controls.Add(top);
+            Controls.Add(_header);
         }
 
         private void RefreshReport()
@@ -121,7 +138,7 @@ namespace FlyDisk
             try
             {
                 _body.Text = BuildReport();
-                _status.Text = Locale.T("report.ready", _body.TextLength);
+                _status.Text = Locale.T("report.ready", (_body.Text ?? string.Empty).Length);
             }
             catch (Exception ex)
             {

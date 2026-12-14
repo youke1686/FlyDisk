@@ -65,6 +65,17 @@ namespace FlyDisk
         [STAThread]
         static void Main()
         {
+            // 高 DPI：**必须在创建任何窗口之前**。PerMonitorV2 才能让窗口在 100%→200% 的
+            // 不同缩放显示器之间移动时逐屏重排；SystemAware 会被系统位图拉伸，字必然发虚/被裁。
+            // csproj 的 <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode> 会让下面的
+            // ApplicationConfiguration.Initialize() 再设一次；重复调用是幂等的（返回 false 表示已生效）。
+            if (!Application.SetHighDpiMode(HighDpiMode.PerMonitorV2))
+            {
+                // 返回 false = 同一模式已经设置过（正常路径：csproj 属性优先生效）。
+                // 真正要注意的是"根本没设成 PerMonitorV2"，那需要在清单/项目属性里查，而不是在这里重试。
+                LogService.DebugFile("高 DPI：SetHighDpiMode(PerMonitorV2) 返回 false（模式已由项目属性/系统设定，属正常）。");
+            }
+
             // 单实例：已经有本程序在跑（**不管它是哪个路径下的 exe**）⇒ 请它把主窗口叫到前台，
             // 本进程什么都不做直接退出。放在所有初始化之前——第二个实例不该碰配置、日志或任何盘。
             using var singleInstance = new Mutex(initiallyOwned: false, SingleInstanceMutexName, out bool createdNew);
@@ -78,6 +89,12 @@ namespace FlyDisk
             }
 
             ApplicationConfiguration.Initialize();
+
+            // AntdUI 美化副本的全局外观：默认字体 + AntdUI 深浅色 / 字体。
+            // **必须在任何窗体/控件创建之前**（WarningForm 也在后面才建）。
+            // 注意：这里只走 AntdUI.Config.IsDark，不调用 Application.SetColorMode，
+            // 否则原生控件颜色会和 AntdUI 主题打架（见 UIThemeHelper.cs）。
+            UIThemeHelper.Initialize();
 
             // 兜底：本程序占着用户的整块盘（脱机 + 独占），一旦有未捕获异常带着进程死掉，
             // 那块盘就留在"看不见"的状态里。所以要把异常留痕并明确告知恢复路径，而不是静默退出。
@@ -105,13 +122,6 @@ namespace FlyDisk
                     "会过早出现“无法分配新的 Slab”导致性能骤降。请改用 64 位发布：RID 用 win-x64（win-x86 是 32 位）。");
             }
 
-            // 主题：**必须在任何窗体构造之前**定下初始调色板，否则第一个窗体拿到的是默认浅色。
-            ThemeManager.Initialize();
-
-            // 桌面快捷方式图标：用户在**自己桌面**放了指向本 exe 的快捷方式时，把图标换成当前主题那枚
-            // （没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 Initialize 之后。
-            ShortcutIcon.Update();
-
             // 帮助文档：把嵌进 exe 的那份写一份到数据目录（每次启动覆盖写，保证与当前版本一致，见 HelpDocument）。
             HelpDocument.EnsureExtracted();
 
@@ -134,6 +144,20 @@ namespace FlyDisk
                 ConfigService.Save(config, out _);   // 写失败也无妨：下次启动再检测一次
             }
             Locale.SetLanguage(config.Language);
+
+            // 外观模式（system/light/dark）：配置读出来后、任何窗体构造之前生效。
+            // 旧配置没有字段 ⇒ system；未知值归一化后写回。
+            string themeMode = ThemeManager.NormalizeThemeMode(config.ThemeMode);
+            if (!string.Equals(config.ThemeMode, themeMode, StringComparison.Ordinal))
+            {
+                config.ThemeMode = themeMode;
+                ConfigService.Save(config, out _);
+            }
+            UIThemeHelper.ApplyThemeMode(themeMode);
+
+            // 桌面快捷方式图标：用户在**自己桌面**放了指向本 exe 的快捷方式时，把图标换成当前主题那枚
+            // （没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 ApplyThemeMode 之后。
+            ShortcutIcon.Update();
 
             // 出厂重置必须让用户看见：不能静默把配置 / 状态清掉
             if (ConfigService.LastResetReason.Length > 0 || StateService.LastResetReason.Length > 0)
@@ -197,9 +221,53 @@ namespace FlyDisk
 
             // 崩溃 / 强杀残留：上次进程被杀时，iSCSI 会话与发现门户还留在系统里。启动期幂等清理一次
             // （服务没在跑时内部直接跳过；任何失败都只记日志、不拦启动）。
-            IscsiInitiator.CleanupStale(config.TargetIqn, config.ListenAddress, config.ListenPort);
+            // 先把启动遮罩完整画出来，再构造主窗体：避免用户看到 Form1 的控件一块一块刷新。
+            using var splash = new SplashForm();
+            splash.SetStatus(Locale.T("splash.starting"));
+            splash.Show();
+            Application.DoEvents();
 
-            Application.Run(new Form1());
+            IscsiInitiator.CleanupStale(config.TargetIqn, config.ListenAddress, config.ListenPort);
+            splash.SetStatus(Locale.T("splash.loading"));
+
+            var main = new Form1 { Opacity = 0 };
+            main.Shown += (s, e) =>
+            {
+                // 先强制处理一次首帧，再开始淡入；遮罩仍然盖在上面，用户看不到半成品。
+                try { main.Update(); } catch { /* 首帧失败不阻塞启动 */ }
+                // 给主窗体首帧留一点时间，再开始淡入；淡入结束后遮罩才关闭。
+                var delay = new System.Windows.Forms.Timer { Interval = 220 };
+                delay.Tick += (s2, e2) =>
+                {
+                    delay.Stop();
+                    delay.Dispose();
+                    var fade = new System.Windows.Forms.Timer { Interval = 16 };
+                    int ticks = 0;
+                    fade.Tick += (s3, e3) =>
+                    {
+                        if (splash.IsDisposed)
+                        {
+                            fade.Stop();
+                            fade.Dispose();
+                            return;
+                        }
+                        ticks++;
+                        double progress = Math.Min(1d, ticks / 12d);
+                        main.Opacity = progress;
+                        splash.Opacity = 1d - progress;   // 交叉淡出，避免主窗体在遮罩周围先露一半
+                        if (ticks < 12) return;
+                        fade.Stop();
+                        fade.Dispose();
+                        if (!splash.IsDisposed) splash.Close();
+                        main.Activate();
+                    };
+                    fade.Start();
+                };
+                delay.Start();
+            };
+            main.FormClosed += (s, e) => { if (!splash.IsDisposed) splash.Close(); };
+
+            Application.Run(main);
         }
 
         private static void ReportCrash(Exception? ex)

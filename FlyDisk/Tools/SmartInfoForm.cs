@@ -38,15 +38,16 @@ namespace FlyDisk
     /// （见 <see cref="PhysicalDiskHandle.TryProbeSmartPage"/>：SMART IOCTL 要写权限，只读句柄必失败）。
     /// 读不到（USB 桥不转发）就直说"该盘/桥不支持"，不猜、不兜底。
     /// </summary>
-    public sealed class SmartInfoForm : ThemedForm
+    public sealed class SmartInfoForm : AntdUI.Window
     {
         private readonly Func<int, TargetService?> _engineLookup;
 
-        private readonly ComboBox _diskBox = new();
-        private readonly Button _refresh = new();
-        private readonly Button _copy = new();
-        private readonly TextBox _body = new();
-        private readonly Label _status = new();
+        private readonly AntdUI.Select _diskBox = new();
+        private readonly AntdUI.Button _refresh = new();
+        private readonly AntdUI.Button _copy = new();
+        private readonly AntdUI.Input _body = new();
+        private readonly AntdUI.Label _status = new();
+        private readonly AntdUI.PageHeader _header = new();
 
         private List<PhysicalDiskInfo> _disks = new();
 
@@ -54,44 +55,58 @@ namespace FlyDisk
         {
             _engineLookup = engineLookup;
 
-            AutoScaleDimensions = new SizeF(7F, 17F);
-            AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(760, 620);
-            MinimumSize = new Size(640, 480);
-            FormBorderStyle = FormBorderStyle.Sizable;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(780, 640);
+            MinimumSize = new Size(660, 540);
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             Text = Locale.T("smart.title");
+            Icon = AppIcon.Current;
 
             BuildLayout();
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
+            // AntdUI.Window/全局字体下，构造期设置的 AutoScaleDimensions 会被当前字体度量覆盖；
+            // 在控件树建好后显式恢复设计尺寸并强制缩放一次，保证 125%/150% 下控件与字体同比例。
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            PerformAutoScale();
             ReloadDisks();
         }
 
         private void BuildLayout()
         {
-            var top = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(0, 4, 0, 4) };
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Locale.T("smart.title");
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响窗口 */ }
+
+            var top = new Panel { Dock = DockStyle.Top, Height = 52, Padding = new Padding(12, 8, 12, 8) };
 
             _diskBox.Dock = DockStyle.Left;
             _diskBox.Width = 420;
-            _diskBox.DropDownStyle = ComboBoxStyle.DropDownList;
             _diskBox.SelectedIndexChanged += (s, e) => ReadSelected();
 
             _refresh.Dock = DockStyle.Right;
-            _refresh.Width = 96;
+            _refresh.Width = 110;
             _refresh.Text = Locale.T("smart.refresh");
             _refresh.Click += (s, e) => ReloadDisks();
 
             _copy.Dock = DockStyle.Right;
-            _copy.Width = 110;
+            _copy.Width = 120;
             _copy.Text = Locale.T("smart.copy");
             _copy.Click += (s, e) =>
             {
-                if (_body.TextLength == 0) return;
-                _body.SelectAll();
-                _body.Copy();
-                _body.SelectionStart = 0;
+                if (string.IsNullOrEmpty(_body.Text)) return;
+                Clipboard.SetText(_body.Text);
                 _status.Text = Locale.T("smart.copied");
             };
 
@@ -103,18 +118,22 @@ namespace FlyDisk
             _body.Multiline = true;
             _body.ReadOnly = true;
             _body.WordWrap = false;
-            _body.ScrollBars = ScrollBars.Both;
-            _body.Font = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            _body.BackColor = ThemeManager.IsDark ? Color.Black : Color.White;
-            _body.ForeColor = ThemeManager.IsDark ? Color.White : Color.Black;
+            _body.AutoScroll = true;
+            _body.Tag = "ui:log";
 
             _status.Dock = DockStyle.Bottom;
-            _status.Height = 24;
+            _status.Height = 72;
+            _status.AutoSize = false;
+            _status.TextMultiLine = true;
+            _status.TextAlign = ContentAlignment.TopLeft;
+            _status.Padding = new Padding(6, 8, 6, 0);
+            _status.Tag = "ui:secondary";
             _status.Text = string.Empty;
 
             Controls.Add(_body);
             Controls.Add(_status);
             Controls.Add(top);
+            Controls.Add(_header);
         }
 
         /// <summary>重新枚举物理盘（只列机械盘：需求 1 明确"只读机械硬盘的"；识别不了的按未知列出来）</summary>

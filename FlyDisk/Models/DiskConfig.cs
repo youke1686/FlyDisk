@@ -15,6 +15,8 @@
 // You should have received a copy of the GNU General Public License
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
 
+using FlyDisk.Theming;
+
 namespace FlyDisk.Models
 {
     /// <summary>
@@ -139,6 +141,12 @@ namespace FlyDisk.Models
         /// 关掉后那一块整体隐藏，也不再计时切换（见 <see cref="FlyDisk.TriviaRotation"/>）。
         /// </summary>
         public bool ShowTrivia { get; set; } = true;
+
+        /// <summary>
+        /// 外观模式：`system`（跟随系统，默认）/ `light`（浅色）/ `dark`（深色）。
+        /// 启动时读取；设置页修改后立即生效并写回。旧配置没有这个字段 ⇒ system。
+        /// </summary>
+        public string ThemeMode { get; set; } = ThemeManager.ThemeModeSystem;
 
         /// <summary>
         /// 停止加速成功后是否**对所有盘**自动联机（需求 2，默认关）。

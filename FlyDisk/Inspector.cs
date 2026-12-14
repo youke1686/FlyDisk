@@ -41,7 +41,7 @@ namespace FlyDisk
     ///
     /// 只渲染**当前选中的那一页**（切页时再渲一次）：两页内容差得远，没必要每秒都算一遍。
     /// </summary>
-    public partial class Inspector : ThemedForm, ILocalizable
+    public partial class Inspector : AntdUI.Window, ILocalizable
     {
         /// <summary>取当前会话引擎列表（打开期间会话可能增减，所以每秒现取）</summary>
         private readonly Func<IReadOnlyList<TargetService>> _getEngines;
@@ -95,16 +95,33 @@ namespace FlyDisk
             return state;
         }
 
+        private readonly AntdUI.PageHeader _header = new();
+
         public Inspector(Func<IReadOnlyList<TargetService>> getEngines)
         {
             InitializeComponent();
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = new Size(800, 544);
+            Icon = AppIcon.Current;
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Text;
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
+            Controls.Add(_header);
+            UIThemeHelper.ApplyDpiScale(this);
             _getEngines = getEngines;
 
             tabPages.SelectedIndexChanged += (s, e) => Render();
             cmbDisk.SelectedIndexChanged += (s, e) =>
             {
                 if (_syncingPicker) return;
-                _selected = (cmbDisk.SelectedItem as DiskItem)?.Engine;
+                int index = cmbDisk.SelectedIndex;
+                _selected = index >= 0 && index < cmbDisk.Items.Count ? (cmbDisk.Items[index] as DiskItem)?.Engine : null;
                 Render();
             };
 
@@ -121,6 +138,13 @@ namespace FlyDisk
             Bind("insp.b.diskPicker", lblDiskPicker);
 
             LocalizationManager.Apply(this);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
         }
 
         /// <summary>登记一条「键 → 控件」（一条键可绑多个控件）</summary>
@@ -141,6 +165,7 @@ namespace FlyDisk
         public void ApplyDynamicText()
         {
             Text = Locale.T("menu.inspector");
+            _header.Text = Text;
             Render();
             briefView.Invalidate();
         }
@@ -1209,7 +1234,8 @@ namespace FlyDisk
         public void LocateDefault()
         {
             Rectangle work = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 800, 600);
-            Location = new Point(work.Right - Width - 24, work.Bottom - Height - 24);
+            int margin = DpiScale.S(this, 24);
+            Location = new Point(work.Right - Width - margin, work.Bottom - Height - margin);
         }
 
         protected override void OnPaint(PaintEventArgs e)

@@ -26,6 +26,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- requireAdministrator：整盘脱机与独占打开物理盘都要求管理员 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 高 DPI：PerMonitorV2 是唯一正确模式（跨不同缩放比例的显示器时逐屏切换）。
+         这里交给 ApplicationConfiguration.Initialize() 生成的 SetHighDpiMode 调用，
+         **不要**再在 app.manifest 里写 dpiAware/dpiAwareness**：两处都写会触发 WFO0003，
+         而且清单优先级更高，改了 csproj 却不生效（Program.Main 里还有一次显式调用兜底）。 -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- 文本渲染：GDI（TextRenderer）与 AntdUI 的绘制一致；关闭 GDI+ 兼容模式 -->
+    <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
+    <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <!-- exe 的静态图标（**编译期固定、不随主题**）：资源管理器里直接看 exe、以及被固定成
          快捷方式且尚未运行过时，系统取的就是它。运行中的标题栏 / 任务栏 / 托盘走 AppIcon，
          桌面快捷方式走 ShortcutIcon，两者都能跟随主题（见 深色主题.md）。
@@ -76,6 +84,11 @@
          DiskAccessLibrary.Win32 仍走 NuGet：提供 PhysicalDiskControl（几何/联机状态/设备描述符）。 -->
     <ProjectReference Include="..\FlyDisk.ISCSI\FlyDisk.ISCSI.csproj" />
     <PackageReference Include="DiskAccessLibrary.Win32" Version="1.6.3" />
+
+    <!-- AntdUI：Ant Design 设计语言的 WinForms 实现（Apache-2.0）。
+         主框架（Form1）使用 AntdUI.Window / PageHeader / Button / Input / Panel / Label 等，
+         深浅色由 AntdUI.Config.IsDark 统一驱动，详见 UIThemeHelper.cs。 -->
+    <PackageReference Include="AntdUI" Version="2.4.22" />
 
     <!-- 自动挂载 iSCSI：先用 ServiceController 把 MSiSCSI 服务拉起来，再调 iscsidsc.dll 登录。
          该托管类型在 net10 已不再内置，需单独引这个包（见 后续待办.md 待办 3 §10 方法 A）。 -->

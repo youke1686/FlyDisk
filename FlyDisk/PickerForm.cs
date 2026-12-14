@@ -100,17 +100,17 @@ namespace FlyDisk
         private string _emptyTextKey = "selectDisk.noDisks";
 
         /// <summary>单选用普通列表；多选（「启动加速」）用带复选框的列表（见 <see cref="_checkedList"/>）</summary>
-        private readonly ListBox _list;
+        private readonly PickerList _list;
 
         /// <summary>
         /// 多选模式下的列表本体（与 <see cref="_list"/> 同一个对象）；单选模式为 null。
         /// 多选用**复选框**表达选择，不需要 Ctrl/Shift 组合键。
         /// </summary>
-        private readonly CheckedListBox? _checkedList;
+        private readonly PickerList? _checkedList;
 
-        private readonly RichTextBox _detail = new();
-        private readonly Button _ok = new();
-        private readonly Button _cancel = new();
+        private readonly AntdUI.Input _detail = new();
+        private readonly AntdUI.Button _ok = new();
+        private readonly AntdUI.Button _cancel = new();
 
         /// <summary>占用查询模式：在信息区末尾补一行 Handle2 署名（信息区本身可滚动，不改布局）</summary>
         private bool _showCredit;
@@ -313,69 +313,64 @@ namespace FlyDisk
 
             if (multiSelect)
             {
-                // CheckOnClick：单击复选框就切换勾选。行的"选中"只用来决定右侧显示哪块盘的详情，
-                // 不再承担"选了哪些盘"的语义——所以不需要 MultiExtended，也就不需要 Ctrl/Shift。
-                var checkedList = new CheckedListBox
-                {
-                    CheckOnClick = true,
-                    SelectionMode = SelectionMode.One,
-                };
+                var checkedList = new PickerList(multi: true);
                 checkedList.ItemCheck += OnItemCheck;
                 _checkedList = checkedList;
                 _list = checkedList;
             }
             else
             {
-                _list = new ListBox();
+                _list = new PickerList(multi: false);
             }
 
             Text = Locale.T(titleKey);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false;
             MaximizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(560, 356);
+            ClientSize = new Size(920, 620);
 
             _list.Location = new Point(12, 12);
-            _list.Size = new Size(536, 180);
-            _list.IntegralHeight = false;
-            // 条目不再走自绘换行（试过 DrawMode.OwnerDrawVariable 始终没折行，已放弃）：
-            // 行内也不再拼"不能加速"的长尾巴，改由下方盘信息区顶部统一列 ❌ 原因，行本身保持一行放得下。
+            _list.Size = new Size(540, 500);
+            _list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom;
             _list.SelectedIndexChanged += (s, e) => UpdateSelection();
-            // 多选下双击不做"直接确定"：双击会先触发两次勾选切换，再确认太容易误触
-            _list.DoubleClick += (s, e) => { if (!_multiSelect && _ok.Enabled) Accept(); };
+            _list.DoubleClickRow += (s, e) => { if (!_multiSelect && _ok.Enabled) Accept(); };
 
-            // 信息区：只读、可滚动——"不能加速"的原因可能有好几条，超出高度的靠滚动看
-            _detail.Location = new Point(12, 198);
-            _detail.Size = new Size(536, 110);
+            _detail.Location = new Point(564, 12);
+            _detail.Size = new Size(344, 500);
+            _detail.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            _detail.Multiline = true;
             _detail.ReadOnly = true;
-            _detail.ScrollBars = RichTextBoxScrollBars.Vertical;
+            _detail.AutoScroll = true;
             _detail.WordWrap = true;
-            // 不要系统的边框（深色下 RichEdit 会把它画成白线）；主题上完之后在 OnLoad 里还要再按一次
-            _detail.BorderStyle = BorderStyle.None;
-            _detail.TabStop = false;
+            _detail.Tag = "ui:detail";
 
             _ok.Text = Locale.T(_okTextKey);
-            _ok.Location = new Point(376, 316);
-            _ok.Size = new Size(84, 28);
+            _ok.Location = new Point(660, 548);
+            _ok.Size = new Size(112, 40);
+            _ok.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _ok.Click += (s, e) => Accept();
 
             _cancel.Text = Locale.T("common.cancel");
-            _cancel.Location = new Point(466, 316);
-            _cancel.Size = new Size(84, 28);
+            _cancel.Location = new Point(784, 548);
+            _cancel.Size = new Size(112, 40);
+            _cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _cancel.DialogResult = DialogResult.Cancel;
 
             Controls.AddRange(new Control[] { _list, _detail, _ok, _cancel });
             AcceptButton = _ok;
             CancelButton = _cancel;
+            UIThemeHelper.ApplyDpiScale(this);
         }
 
         private void FinishFill(IReadOnlyList<int> preselect)
         {
-            foreach (Entry entry in _entries) _list.Items.Add(entry.Text);
+            foreach (Entry entry in _entries) _list.Add(entry.Text);
 
-            if (_list.Items.Count == 0)
+            if (_list.Count == 0)
             {
                 _ok.Enabled = false;   // 空态文案由 UpdateSelection 在 OnLoad 里补（见 _detailReady）
                 return;
@@ -386,7 +381,7 @@ namespace FlyDisk
                 // 多选：把配置里记着的那些盘逐个**勾上**（复选框才是"选了哪几块盘"的依据）
                 foreach (int index in preselect)
                 {
-                    if (index >= 0 && index < _checkedList.Items.Count) _checkedList.SetItemChecked(index, true);
+                    if (index >= 0 && index < _checkedList.Count) _checkedList.SetItemChecked(index, true);
                 }
 
                 // 行高亮只用于显示详情：优先预选的第一块，否则第一块可加速的盘
@@ -498,14 +493,7 @@ namespace FlyDisk
         {
             base.OnLoad(e);
 
-            // 深色下 ThemeManager 会把输入框**强制**成 FixedSingle 边框（构造里设的 None 会被它盖掉），
-            // 而 RichEdit 画这条边用的是系统"浅色应用"的颜色 ⇒ 深色底上就是一圈白线。
-            // 信息区不要边框（与检查器那块只读文本框观感一致），所以在主题上完之后按回 None。
-            // **顺序要紧**：改 BorderStyle 会重建控件句柄，必须排在 ApplyDetailScrollbarTheme 之前，
-            // 否则刚设好的深色滚动条会被新建的句柄丢掉。
-            _detail.BorderStyle = BorderStyle.None;
-
-            ApplyDetailScrollbarTheme();   // 句柄此时已就绪：深色下把原生滚动条也切深
+            UIThemeHelper.Apply(this);
             _detailReady = true;
             UpdateSelection();
         }
@@ -683,71 +671,15 @@ namespace FlyDisk
         /// </summary>
         private void ShowDetail(IReadOnlyList<DetailLine> lines)
         {
-            Color error = ThemeManager.Palette.DangerText;
-            Color normal = ThemeManager.InputTextColor;
-
-            _detail.Clear();
-            for (int i = 0; i < lines.Count; i++)
-            {
-                _detail.SelectionColor = lines[i].IsError ? error : normal;
-                _detail.AppendText(lines[i].Text);
-                if (i < lines.Count - 1) _detail.AppendText("\n");
-            }
+            var text = new System.Text.StringBuilder();
+            foreach (DetailLine line in lines) text.AppendLine(line.Text);
 
             // 占用查询：信息区本身可滚动，署名直接追加在末尾，不动任何布局
-            if (_showCredit)
-            {
-                _detail.SelectionColor = normal;
-                _detail.AppendText("\n\n");
-                _detail.AppendText(Locale.T("occupy.credit"));
-            }
+            if (_showCredit) text.AppendLine().AppendLine(Locale.T("occupy.credit"));
 
-            // Clear() 会把段落格式也重置回默认，所以每次渲染都得重新收紧行距
-            TightenDetailLineSpacing();
-
-            // 滚动位置复位到顶部，否则切到下一块盘会停在上一块盘的滚动位置
-            _detail.SelectionLength = 0;
+            _detail.Text = text.ToString().TrimEnd();
             _detail.SelectionStart = 0;
-            _detail.ScrollToCaret();
-        }
-
-        /// <summary>
-        /// 收紧信息区行距。RichEdit 默认按字体的**单倍行距**排（含行间留白），中文下明显偏松；
-        /// 这里压到**字身框高度**（ascent + descent，不含行间留白）再留 <see cref="DetailLineSpacingSlack"/> 余量。
-        /// 这是"不裁字"前提下的最小值——比它再小就会把上下笔画切掉。
-        /// 只压行距、不动字号。必须在下文 <see cref="ShowDetail"/> 渲染完之后调用（`Clear()` 会重置段落格式）；
-        /// 会把选区拉到全文，**调用方负责复位**。
-        /// </summary>
-        private void TightenDetailLineSpacing()
-        {
-            Font font = _detail.Font;
-            FontFamily family = font.FontFamily;
-            // 字体内部用"设计单位"记字身框，换算成磅要除以 em：字身框(设计单位) / em × 字号
-            float cellPoints = (family.GetCellAscent(font.Style) + family.GetCellDescent(font.Style))
-                               * font.SizeInPoints / family.GetEmHeight(font.Style);
-
-            var format = new PARAFORMAT2
-            {
-                cbSize = Marshal.SizeOf<PARAFORMAT2>(),
-                dwMask = PFM_LINESPACING,
-                // ByValArray 必须给足 32 个元素，否则封送时会抛
-                rgxTabs = new int[32],
-                dyLineSpacing = (int)Math.Round(cellPoints * 20 * DetailLineSpacingSlack),   // 磅 → twips
-                bLineSpacingRule = LineSpacingExactly,
-            };
-
-            _detail.SelectAll();
-            SendMessage(_detail.Handle, EM_SETPARAFORMAT, IntPtr.Zero, ref format);
-        }
-
-        /// <summary>
-        /// 深色下把信息区的**原生滚动条**也切成深色。
-        /// 系统不知道本程序是深色应用，默认给控件画的是浅色滚动条——在深色底上就是一道白条。
-        /// <c>DarkMode_Explorer</c> 需要 Windows 10 1809+；浅色主题下不必调（默认就是浅色）。
-        /// </summary>
-        private void ApplyDetailScrollbarTheme()
-        {
-            if (ThemeManager.IsDark) SetWindowTheme(_detail.Handle, "DarkMode_Explorer", null);
+            _detail.SelectionLength = 0;
         }
 
         private void Accept()
@@ -783,54 +715,5 @@ namespace FlyDisk
             Close();
         }
 
-        /// <summary>行距在"字身框"之上再留的余量：吸收取整误差与 CJK 字形的出框外溢</summary>
-        private const double DetailLineSpacingSlack = 1.05;
-
-        #region Win32（行距 + 深色滚动条）
-        // 这两件事都没有托管 API：
-        // ① 行距：RichEdit 只认 PARAFORMAT2，得走 EM_SETPARAFORMAT；
-        // ② 滚动条：系统按"浅色应用"给控件画**原生**滚动条，得用 SetWindowTheme 切到深色变体。
-
-        private const int EM_SETPARAFORMAT = 0x0447;      // WM_USER + 71
-        private const uint PFM_LINESPACING = 0x00000100;
-        private const byte LineSpacingExactly = 4;        // dyLineSpacing 的单位是 twips，按"精确行高"用
-
-        /// <summary>Richedit.h 的 PARAFORMAT2。**字段顺序与尺寸必须与 SDK 一致**，否则 RichEdit 会读错。</summary>
-        [StructLayout(LayoutKind.Sequential)]
-        private struct PARAFORMAT2
-        {
-            public int cbSize;
-            public uint dwMask;
-            public short wNumbering;
-            public short wReserved;
-            public int dxStartIndent;
-            public int dxRightIndent;
-            public int dxOffset;
-            public short wAlignment;
-            public short cTabCount;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
-            public int[] rgxTabs;
-            public int dySpaceBefore;
-            public int dySpaceAfter;
-            public int dyLineSpacing;
-            public short sStyle;
-            public byte bLineSpacingRule;
-            public byte bOutlineLevel;
-            public short wShadingWeight;
-            public short wShadingStyle;
-            public short wNumberingStart;
-            public short wNumberingStyle;
-            public short wNumberingTab;
-            public short wBorderSpace;
-            public short wBorderWidth;
-            public short wBorders;
-        }
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref PARAFORMAT2 lParam);
-
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string? pszSubIdList);
-        #endregion
     }
 }

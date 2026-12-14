@@ -48,7 +48,7 @@ namespace FlyDisk
     /// 为什么直接 P/Invoke 而不用 FileStream：.NET 的 FileStream 不暴露 NO_BUFFERING；
     /// 而 NO_BUFFERING 要求缓冲区按扇区对齐、长度是扇区整数倍，所以这里自己分配对齐缓冲区。
     /// </summary>
-    public sealed class BenchForm : ThemedForm
+    public sealed class BenchForm : AntdUI.Window
     {
         /// <summary>顺序块大小（1 MiB）</summary>
         private const int SequentialBlockBytes = 1024 * 1024;
@@ -62,12 +62,13 @@ namespace FlyDisk
         /// <summary>提交大小（512 MiB）的候选，单位 MiB</summary>
         private static readonly int[] SizeChoicesMiB = { 128, 256, 512, 1024 };
 
-        private readonly ComboBox _volumeBox = new();
-        private readonly ComboBox _sizeBox = new();
-        private readonly Button _start = new();
-        private readonly TextBox _results = new();
+        private readonly AntdUI.Select _volumeBox = new();
+        private readonly AntdUI.Select _sizeBox = new();
+        private readonly AntdUI.Button _start = new();
+        private readonly AntdUI.Input _results = new();
         private readonly ProgressBar _progress = new();
-        private readonly Label _status = new();
+        private readonly AntdUI.Label _status = new();
+        private readonly AntdUI.PageHeader _header = new();
 
         /// <summary>上一次测试的结果（用于对比；关窗口即丢）</summary>
         private BenchResult? _lastResult;
@@ -76,52 +77,72 @@ namespace FlyDisk
 
         public BenchForm()
         {
-            AutoScaleDimensions = new SizeF(7F, 17F);
-            AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(760, 560);
-            MinimumSize = new Size(640, 460);
-            FormBorderStyle = FormBorderStyle.Sizable;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(800, 650);
+            MinimumSize = new Size(660, 540);
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             Text = Locale.T("bench.title");
+            Icon = AppIcon.Current;
 
             BuildLayout();
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
+            UIThemeHelper.ApplyDpiScale(this);
             LoadVolumes();
         }
 
         private void BuildLayout()
         {
-            var top = new Panel { Dock = DockStyle.Top, Height = 76, Padding = new Padding(0, 6, 0, 0) };
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Locale.T("bench.title");
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响窗口 */ }
 
-            var volumeLabel = new Label
+            var top = new Panel { Dock = DockStyle.Top, Height = 132, Padding = new Padding(12, 14, 12, 8) };
+
+            var volumeLabel = new AntdUI.Input
             {
                 Text = Locale.T("bench.volume"),
-                AutoSize = true,
-                Location = new Point(0, 10),
+                Size = new Size(140, 30),
+                Location = new Point(0, 36),
+                ReadOnly = true,
+                BorderWidth = 0f,
+                TabStop = false,
+                Tag = "ui:field-label",
             };
 
-            _volumeBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _volumeBox.Location = new Point(0, 34);
-            _volumeBox.Size = new Size(300, 25);
+            _volumeBox.Location = new Point(0, 70);
+            _volumeBox.Size = new Size(300, 36);
 
-            var sizeLabel = new Label
+            var sizeLabel = new AntdUI.Input
             {
                 Text = Locale.T("bench.size"),
-                AutoSize = true,
-                Location = new Point(320, 10),
+                Size = new Size(120, 30),
+                Location = new Point(320, 36),
+                ReadOnly = true,
+                BorderWidth = 0f,
+                TabStop = false,
+                Tag = "ui:field-label",
             };
 
-            _sizeBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _sizeBox.Location = new Point(320, 34);
-            _sizeBox.Size = new Size(120, 25);
+            _sizeBox.Location = new Point(320, 70);
+            _sizeBox.Size = new Size(120, 36);
             foreach (int size in SizeChoicesMiB) _sizeBox.Items.Add(size + " MiB");
             _sizeBox.SelectedIndex = Array.IndexOf(SizeChoicesMiB, 512);
 
             _start.AutoSize = false;
-            _start.Size = new Size(140, 30);
-            _start.Location = new Point(470, 32);
+            _start.Size = new Size(140, 40);
+            _start.Location = new Point(470, 68);
             _start.Text = Locale.T("bench.start");
             _start.Click += async (s, e) => await RunBenchAsync();
 
@@ -134,23 +155,35 @@ namespace FlyDisk
             _results.Dock = DockStyle.Fill;
             _results.Multiline = true;
             _results.ReadOnly = true;
-            _results.ScrollBars = ScrollBars.Vertical;
-            _results.Font = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            _results.BackColor = ThemeManager.IsDark ? Color.Black : Color.White;
-            _results.ForeColor = ThemeManager.IsDark ? Color.White : Color.Black;
+            _results.AutoScroll = true;
+            _results.WordWrap = false;
+            _results.Tag = "ui:log";
 
             _progress.Dock = DockStyle.Bottom;
-            _progress.Height = 16;
+            _progress.Height = 18;
             _progress.Style = ProgressBarStyle.Continuous;
 
             _status.Dock = DockStyle.Bottom;
-            _status.Height = 24;
+            _status.Height = 72;
+            _status.AutoSize = false;
+            _status.TextMultiLine = true;
+            _status.TextAlign = ContentAlignment.TopLeft;
+            _status.Padding = new Padding(6, 8, 6, 0);
+            _status.Tag = "ui:secondary";
             _status.Text = Locale.T("bench.idle");
 
             Controls.Add(_results);
             Controls.Add(_status);
             Controls.Add(_progress);
             Controls.Add(top);
+            Controls.Add(_header);
+        }
+
+        private void AppendResults(string text)
+        {
+            _results.Text = (_results.Text ?? string.Empty) + text;
+            _results.SelectionStart = (_results.Text ?? string.Empty).Length;
+            _results.SelectionLength = 0;
         }
 
         /// <summary>列出可测的固定卷（临时文件建在卷根下，不需要已有文件）</summary>
@@ -214,7 +247,7 @@ namespace FlyDisk
             string path = Path.Combine(root, "FlyDisk-bench-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
             _start.Enabled = false;
             _status.Text = Locale.T("bench.running");
-            _results.AppendText(Locale.T("bench.started", path) + Environment.NewLine);
+            AppendResults(Locale.T("bench.started", path) + Environment.NewLine);
             _cts = new CancellationTokenSource();
 
             try
@@ -231,7 +264,7 @@ namespace FlyDisk
             catch (Exception ex)
             {
                 _status.Text = Locale.T("bench.failed", ex.Message);
-                _results.AppendText(Locale.T("bench.failed", ex.Message) + Environment.NewLine);
+                AppendResults(Locale.T("bench.failed", ex.Message) + Environment.NewLine);
             }
             finally
             {
@@ -317,7 +350,7 @@ namespace FlyDisk
                     Percent(result.RandomWriteIops, _lastResult.RandomWriteIops)));
             }
 
-            _results.AppendText(sb.ToString() + Environment.NewLine);
+            AppendResults(sb.ToString() + Environment.NewLine);
             _status.Text = Locale.T("bench.done");
         }
 

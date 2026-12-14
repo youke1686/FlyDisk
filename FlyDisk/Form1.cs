@@ -19,6 +19,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing.Text;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,7 +38,7 @@ namespace FlyDisk
     /// 启停按钮直接驱动 <see cref="TargetService"/>（脱机 / 独占 / 起 iSCSI target），
     /// 状态栏每秒读一次引擎快照，日志窗口直接订阅进程内日志事件。**不再有 IPC、不再有 Windows 服务。**
     /// </summary>
-    public partial class Form1 : ThemedForm, ILocalizable
+    public partial class Form1 : AntdUI.Window, ILocalizable
     {
         private DiskConfig _config;
         private AppState _state;
@@ -68,12 +69,12 @@ namespace FlyDisk
         /// </summary>
         private sealed class HomeCard
         {
-            public required Panel Root { get; init; }
-            public required Label Title { get; init; }
-            public required Label Temperature { get; init; }
-            public required Label Mode { get; init; }
-            public required Label Status { get; init; }
-            public required Label Metrics { get; init; }
+            public required AntdUI.Panel Root { get; init; }
+            public required AntdUI.Label Title { get; init; }
+            public required AntdUI.Label Temperature { get; init; }
+            public required AntdUI.Label Mode { get; init; }
+            public required AntdUI.Label Status { get; init; }
+            public required AntdUI.Label Metrics { get; init; }
 
             /// <summary>上一次采样时的累计读扇区数（用来算"当前读速"）</summary>
             public long PrevReadSectors;
@@ -117,17 +118,10 @@ namespace FlyDisk
         /// <summary>正在切页：释放内嵌窗体会触发 FormClosed，不能让它反过来再切一次</summary>
         private bool _switchingPage;
 
-        /// <summary>设置页顶部的「校验 L2」入口（原菜单项收到这里）</summary>
-        private Button? _settingsVerifyL2;
-
-        /// <summary>设置页顶部的「保存」入口（页内底部按钮可能被滚动区挡住）</summary>
-        private Button? _settingsSave;
-
-
         /// <summary>语言下拉的守卫：程序改 SelectedIndex 时不要触发一次语言切换</summary>
         private bool _syncingLanguage;
 
-        /// <summary>主页面枚举（左侧导航的 5 项，见施工计划 §4）</summary>
+        /// <summary>主页面枚举（左侧导航的 6 项）</summary>
         private enum MainPage
         {
             Home,
@@ -135,10 +129,8 @@ namespace FlyDisk
             Mode,
             Reonline,
             Tools,
+            About,
         }
-
-        /// <summary>「给作者点个小星星」的目标仓库（需求 3：主开发仓库不再是上游 youke1686/FlyDisk）</summary>
-        private const string StarUrl = "https://github.com/XuanJade/HDD-Supercharger";
 
         /// <summary>主页右列每块盘的状态卡片（按会话引擎对象索引；会话增减时重建）</summary>
         private readonly Dictionary<TargetService, HomeCard> _homeCards = new();
@@ -168,14 +160,18 @@ namespace FlyDisk
         public Form1()
         {
             InitializeComponent();
+            // 页面切换时整块内容区重绘；开双缓冲，避免先露白底再逐块画控件。
+            typeof(Control).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?.SetValue(pageHost, true);
 
-            // 日志框：终端造型，但**跟随主题**——浅色白底黑字、深色黑底白字。
-            // 仍排除在换肤之外：换肤会给它刷上"输入框"的底色（InputBg，深色下是深灰而非纯黑），
-            // 这里要的是纯白 / 纯黑的观感，所以登记 Exclude 后由下面两行自己定色。
-            // 主题在启动时定死、运行中不变，构造时设一次即可。要在首次上色之前登记 Exclude。
-            ThemeManager.Exclude(txtLog);
-            txtLog.BackColor = ThemeManager.IsDark ? Color.Black : Color.White;
-            txtLog.ForeColor = ThemeManager.IsDark ? Color.White : Color.Black;
+            // 无边框窗口的图标：标题栏 / 任务栏 / 托盘仍用主题对应的那一枚。
+            // PageHeader 需要 Image（不是 Icon），这里转一份位图给它。
+            Icon = AppIcon.Current;
+            try { pageHeader.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标转换失败不影响启动 */ }
+            pageHeader.Text = "FlyDisk";
+            pageHeader.SubText = Locale.T("main.subtitle.local");
+            pageHeader.Resize += (s, e) => PositionHeaderLanguage();
+            PositionHeaderLanguage();
 
             // 配置在启动那一刻被读进引擎；运行中改配置不生效 ⇒ 设置入口在运行时会锁住
             _config = ConfigService.Load();
@@ -188,6 +184,7 @@ namespace FlyDisk
             btnNavMode.Click += (s, e) => ShowPage(MainPage.Mode);
             btnNavReonline.Click += (s, e) => ShowPage(MainPage.Reonline);
             btnNavTools.Click += (s, e) => ShowPage(MainPage.Tools);
+            btnNavAbout.Click += (s, e) => ShowPage(MainPage.About);
 
             // 语言：固定在侧栏左下角（需求 1），切换即时生效并持久化（沿用 SwitchLanguage）。
             // 两个选项是**语言自己的名字**，不随界面语言变；守卫见 ApplyDynamicText。
@@ -196,7 +193,7 @@ namespace FlyDisk
             comboLanguage.SelectedIndexChanged += (s, e) =>
             {
                 if (_syncingLanguage) return;
-                SwitchLanguage(comboLanguage.SelectedIndex == 1 ? "en-US" : "zh-CN");
+                SwitchLanguage(e.Value == 1 ? "en-US" : "zh-CN");
             };
 
             // 托盘：加速期间关闭主窗口**不退出**，只是把窗口缩到通知区（见 OnFormClosing）；
@@ -234,8 +231,6 @@ namespace FlyDisk
             _triviaTimer.Start();
             ApplyTriviaState();
 
-            // 侧栏底部"提示语 + 徽标"整块的居中由 CenterStarPanel 算（尺寸变化后重摆一次兜住）。
-            starPanel.Resize += (s, e) => CenterStarPanel();
         }
 
         /// <summary>
@@ -264,13 +259,14 @@ namespace FlyDisk
             btnNavMode.Text = Locale.T("nav.mode");
             btnNavReonline.Text = Locale.T("nav.reonline");
             btnNavTools.Text = Locale.T("nav.tools");
+            btnNavAbout.Text = Locale.T("nav.about");
 
             // 语言下拉：程序改选项时不要触发一次语言切换（会递归回 ApplyAll）
             _syncingLanguage = true;
             try
             {
                 int index = Locale.Current == "en-US" ? 1 : 0;
-                if (comboLanguage.SelectedIndex != index) comboLanguage.SelectedIndex = index;
+                if (comboLanguage.SelectedIndex != index) comboLanguage.SelectedIndex = index;   // AntdUI.Select 的索引语义与原 ComboBox 一致
             }
             finally
             {
@@ -279,31 +275,21 @@ namespace FlyDisk
 
             Text = Locale.T("app.title");
             _tray.Text = Text;   // 通知区的悬停提示与窗口标题同源（切语言时一起刷）
+            pageHeader.Text = "FlyDisk";
+            pageHeader.SubText = Locale.T("main.subtitle.local");
             btnStartStop.Text = Locale.T("main.button.start");
 
             // 侧栏底部的提示语（需求 3 的新文案）；宽度随文字变，重新摆一次
-            lblStarHint.Text = Locale.T("main.github.starHint");
-            CenterStarPanel();
 
             // 主页两个信息区的固定文案（需求 4 / 5）；小知识切语言后按新语言素材重建轮换器
             lblCardsTitle.Text = Locale.T("home.cards.title");
             ApplyTriviaState();
 
-            // 重联 / 快捷工具两页是"按当前语言现建"的普通 UserControl（不是 Form，语言管理器刷不到），
+            // 重联 / 快捷工具 / 关于页是"按当前语言现建"的普通 UserControl（不是 Form，语言管理器刷不到），
             // 切语言时重建一次，避免停在旧语言。设置 / 模式页是内嵌对话框，自己实现了 ILocalizable，不重建。
-            if (_currentPage is MainPage.Reonline or MainPage.Tools)
+            if (_currentPage is MainPage.Reonline or MainPage.Tools or MainPage.About)
             {
                 ShowPage(_currentPage);
-            }
-
-            // 内嵌页（设置 / 模式选择）自己实现了 ILocalizable，ApplyAll 会刷到它们
-            if (_settingsVerifyL2 != null && !_settingsVerifyL2.IsDisposed)
-            {
-                _settingsVerifyL2.Text = Locale.T("menu.verifyL2");
-            }
-            if (_settingsSave != null && !_settingsSave.IsDisposed)
-            {
-                _settingsSave.Text = Locale.T("settings.save");
             }
 
             if (IsHandleCreated) RefreshStatus();
@@ -323,6 +309,8 @@ namespace FlyDisk
             if (_switchingPage) return;
 
             _switchingPage = true;
+            UseWaitCursor = true;
+            pageHost.SuspendLayout();
             try
             {
                 RemoveExtraPages();
@@ -346,22 +334,95 @@ namespace FlyDisk
                     case MainPage.Tools:
                         BuildToolsPage();
                         break;
+                    case MainPage.About:
+                        BuildAboutPage();
+                        break;
                 }
             }
             finally
             {
+                pageHost.ResumeLayout(true);
+                pageHost.Invalidate(true);
+                UseWaitCursor = false;
                 _switchingPage = false;
             }
         }
 
-        /// <summary>左栏选中态（选中项 = 强调竖条 + 悬停底，见 NavButton）</summary>
+        /// <summary>
+        /// 左栏选中态：选中项用 AntdUI 的 Primary 实底（蓝底白字），未选中是透明 Ghost。
+        /// 比原来的"强调竖条"更适合大按钮，且一眼能看出当前页。
+        /// </summary>
         private void UpdateNavSelection()
         {
-            btnNavHome.IsSelected = _currentPage == MainPage.Home;
-            btnNavSettings.IsSelected = _currentPage == MainPage.Settings;
-            btnNavMode.IsSelected = _currentPage == MainPage.Mode;
-            btnNavReonline.IsSelected = _currentPage == MainPage.Reonline;
-            btnNavTools.IsSelected = _currentPage == MainPage.Tools;
+            SetNavSelected(btnNavHome, _currentPage == MainPage.Home);
+            SetNavSelected(btnNavSettings, _currentPage == MainPage.Settings);
+            SetNavSelected(btnNavMode, _currentPage == MainPage.Mode);
+            SetNavSelected(btnNavReonline, _currentPage == MainPage.Reonline);
+            SetNavSelected(btnNavTools, _currentPage == MainPage.Tools);
+            SetNavSelected(btnNavAbout, _currentPage == MainPage.About);
+        }
+
+        /// <summary>
+        /// 运行中切换深浅色后的主窗体刷新：图标、导航选中态、状态栏、卡片。
+        /// 由 <see cref="UIThemeHelper.ApplyThemeMode"/> 在所有窗体重新上色之后调用。
+        /// </summary>
+        public void OnThemeModeChanged()
+        {
+            Icon = AppIcon.Current;
+            try { pageHeader.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标转换失败不影响 */ }
+            _tray.Icon = AppIcon.Current;
+            UpdateNavSelection();
+            RefreshStatus();
+            try { ShortcutIcon.Update(); } catch { /* 快捷方式更新失败不影响主题 */ }
+            Invalidate(true);
+        }
+
+        /// <summary>
+        /// 语言下拉固定在右上角、标题栏按钮左侧。PageHeader 的系统按钮宽度随 DPI 变化，
+        /// 所以按 DeviceDpi 预留，并在 Resize 时重摆。
+        /// </summary>
+        private void PositionHeaderLanguage()
+        {
+            if (pageHeader.IsDisposed || comboLanguage.IsDisposed) return;
+            int reserve = (int)Math.Round(110 * DeviceDpi / 96.0);   // 最小化 + 关闭两个按钮
+            comboLanguage.Left = Math.Max(8, pageHeader.ClientSize.Width - comboLanguage.Width - reserve);
+            comboLanguage.Top = Math.Max(6, (pageHeader.Height - comboLanguage.Height) / 2);
+            comboLanguage.BringToFront();
+        }
+
+        /// <summary>
+        /// 侧栏底部「机械硬盘小知识」卡片填满"关于"按钮以下的全部空间：
+        /// 卡片顶部紧贴最后一个导航项，底部贴着状态栏，窗口越高卡片越大（内容也越多）。
+        /// 固定高度（旧版 180）在 125% 下只剩约 9 行，用户反馈"文字显示不全"。
+        /// </summary>
+        private void LayoutNavBottom()
+        {
+            if (navRail.IsDisposed || navItems.IsDisposed || navBottom.IsDisposed) return;
+
+            int content = navItems.Padding.Vertical;
+            foreach (Control item in navItems.Controls)
+            {
+                content += item.Height + item.Margin.Vertical;
+            }
+
+            int available = navRail.ClientSize.Height - navRail.Padding.Vertical;
+            int height = Math.Max(DpiScale.S(this, 200), available - content);
+            if (navBottom.Height != height)
+            {
+                navBottom.Height = height;
+            }
+        }
+
+        private static void SetNavSelected(AntdUI.Button button, bool selected)
+        {
+            button.Type = selected ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
+            button.Ghost = !selected;   // 未选中：完全透明，只有悬停时才出现浅底
+            button.BorderWidth = 0f;
+            button.BackColor = selected ? ThemeManager.Palette.Accent : Color.Transparent;
+            button.ForeColor = selected ? Color.White : ThemeManager.Palette.TextPrimary;
+            button.Font = selected
+                ? UIThemeHelper.UiFont(12f, FontStyle.Bold)
+                : UIThemeHelper.UiFont(12f);
         }
 
         /// <summary>清掉内容区里除主页之外的页面（内嵌窗体会随容器一起释放）</summary>
@@ -384,8 +445,6 @@ namespace FlyDisk
             }
 
             _embeddedPage = null;
-            _settingsVerifyL2 = null;
-            _settingsSave = null;
         }
 
         /// <summary>页面容器：铺满内容区（P1 的过渡页都用它）</summary>
@@ -408,7 +467,7 @@ namespace FlyDisk
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                Padding = new Padding(16),
+                Padding = new Padding(24, 18, 24, 18),
                 Name = "pageFlow",
             };
             pageHost.Controls.Add(flow);
@@ -416,29 +475,33 @@ namespace FlyDisk
         }
 
         /// <summary>页面标题</summary>
-        private Label CreatePageTitle(string text)
+        private AntdUI.Label CreatePageTitle(string text)
         {
-            return new Label
+            var label = new AntdUI.Label
             {
                 Text = text,
                 AutoSize = true,
                 MaximumSize = new Size(760, 0),
-                Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold, GraphicsUnit.Point, 134),
                 Margin = new Padding(0, 0, 0, 8),
+                Tag = "ui:title",
             };
+            UIThemeHelper.Apply(label);
+            return label;
         }
 
         /// <summary>页面说明文字（<paramref name="secondary"/> = 次要色）</summary>
-        private Label CreatePageText(string text, bool secondary = false)
+        private AntdUI.Label CreatePageText(string text, bool secondary = false)
         {
-            return new Label
+            var label = new AntdUI.Label
             {
                 Text = text,
                 AutoSize = true,
                 MaximumSize = new Size(760, 0),
-                ForeColor = secondary ? Color.Gray : Color.Empty,
                 Margin = new Padding(0, 4, 0, 8),
+                Tag = secondary ? "ui:secondary" : "ui:body",
             };
+            UIThemeHelper.Apply(label);
+            return label;
         }
 
         /// <summary>
@@ -453,8 +516,9 @@ namespace FlyDisk
             form.MaximizeBox = false;
             form.MinimizeBox = false;
             form.ShowInTaskbar = false;
-            form.Dock = DockStyle.None;
-            form.Location = new Point(0, 0);
+            // 铺满页内容区：避免"窗体设计尺寸 × DPI 缩放"后比宿主大、页面出现无意义滚动条。
+            // 子控件仍是绝对定位，铺满只是让背景/滚动范围与页面一致。
+            form.Dock = DockStyle.Fill;
             host.Controls.Add(form);
             form.Show();
             _embeddedPage = form;
@@ -477,14 +541,14 @@ namespace FlyDisk
             working.L2Disks = _config.L2Disks.Select(e => e.Clone()).ToList();
 
             Panel host = CreatePageShell();
+            host.Padding = new Padding(0, 10, 0, 0);
 
-            // 内嵌窗体放在 body 里（body 先加、Dock=Fill，占顶部条以下的空间）；
-            // 直接把窗体加到 host 上会被顶部条盖住，且 AutoScroll 对"非 Dock 子控件"才生效。
+            // 内嵌窗体直接铺满页面：页面顶部不再放标题 / 按钮（标题由左导航表达）。
             Panel body = new()
             {
                 Dock = DockStyle.Fill,
                 Name = "settingsBody",
-                AutoScroll = true,
+                AutoScroll = false,
             };
 
             var form = new Settings(working,
@@ -503,49 +567,24 @@ namespace FlyDisk
                     if (!ConfigService.Save(_config, out string modeSaveError)) return modeSaveError;
                     Log(Locale.T("mode.msg.saved"));
                     return null;
+                },
+                () => 校验L2ToolStripMenuItem_Click(null, EventArgs.Empty),
+                mode =>
+                {
+                    // 外观切换：立即预览 + 立即写回配置（与 L2 / 模式管理的"立即生效"口径一致）。
+                    _config.ThemeMode = ThemeManager.NormalizeThemeMode(mode);
+                    if (!ConfigService.Save(_config, out string themeError))
+                    {
+                        Log(Locale.T("main.log.configSaveFailed", themeError));
+                    }
+                    UIThemeHelper.ApplyThemeMode(_config.ThemeMode);
                 });
 
             EmbedPage(body, form);
-
-            // 本页顶部条：左标题 + 右「校验 L2」（最后加 ⇒ 先占顶部；body 是 Fill，占剩下的空间）
-            Panel header = new() { Dock = DockStyle.Top, Height = 40 };
-            header.Controls.Add(new Label
-            {
-                Text = Locale.T("nav.settings"),
-                AutoSize = true,
-                Location = new Point(2, 10),
-                Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold, GraphicsUnit.Point, 134),
-            });
-            var verify = new Button
-            {
-                Text = Locale.T("menu.verifyL2"),
-                Dock = DockStyle.Right,
-                Width = 110,
-                Height = 30,
-                TabStop = false,
-            };
-            verify.Click += 校验L2ToolStripMenuItem_Click;
-
-            // 页内空间比独立对话框矮，底部「确定并保存」可能落在滚动区外 ⇒ 顶部再给一个保存入口
-            var save = new Button
-            {
-                Text = Locale.T("settings.save"),
-                Dock = DockStyle.Right,
-                Width = 110,
-                Height = 30,
-                TabStop = false,
-            };
-            save.Click += (s, e) => form.ApplyAndClose();
-            _settingsSave = save;
-
-            header.Controls.Add(verify);
-            header.Controls.Add(save);
             host.Controls.Add(body);
-            host.Controls.Add(header);
-            _settingsVerifyL2 = verify;
-
             pageHost.Controls.Add(host);
-            ThemeManager.Apply(this);
+            ThemeManager.Apply(form);
+            UIThemeHelper.Apply(host);
 
             form.FormClosed += (s, e) =>
             {
@@ -614,7 +653,7 @@ namespace FlyDisk
             var form = new ModeManageForm(working);
             EmbedPage(host, form);
             pageHost.Controls.Add(host);
-            ThemeManager.Apply(this);
+            ThemeManager.Apply(form);
 
             form.FormClosed += (s, e) =>
             {
@@ -653,7 +692,7 @@ namespace FlyDisk
                 SaveConfigQuiet,
                 Log);
             pageHost.Controls.Add(page);
-            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(page);
         }
 
         // ===== 快捷工具页 =====
@@ -665,7 +704,7 @@ namespace FlyDisk
         private void BuildToolsPage()
         {
             FlowLayoutPanel flow = CreateFlowPage();
-            flow.Controls.Add(CreatePageTitle(Locale.T("nav.tools")));
+            // 页面标题由左导航表达，这里不再放"快捷工具"大标题（用户明确要求去掉）。
 
             var inspector = CreateToolButton(Locale.T("menu.inspector"), enabled: true);
             inspector.Click += 检查器ToolStripMenuItem_Click;
@@ -687,7 +726,15 @@ namespace FlyDisk
             smart.Click += (s, e) => OpenSmartInfo();
             flow.Controls.Add(smart);
 
-            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(flow);
+        }
+
+        /// <summary>「关于」页：软件介绍 + 主仓库 / 原项目地址（后续再补更新日志、许可证等）。</summary>
+        private void BuildAboutPage()
+        {
+            var page = new AboutPage();
+            pageHost.Controls.Add(page);
+            UIThemeHelper.Apply(page);
         }
 
         /// <summary>「读取 SMART 信息」：加速中的盘用会话句柄，其余临时探测（见 SmartInfoForm）</summary>
@@ -727,19 +774,24 @@ namespace FlyDisk
             return list;
         }
 
-        /// <summary>快捷工具页的一行入口</summary>
-        private Button CreateToolButton(string text, bool enabled)
+        /// <summary>快捷工具页的一行入口（大号可点区域：420×54）</summary>
+        private AntdUI.Button CreateToolButton(string text, bool enabled)
         {
-            return new Button
+            var button = new AntdUI.Button
             {
                 Text = text,
                 Enabled = enabled,
                 AutoSize = false,
-                Size = new Size(380, 36),
+                Size = new Size(720, 60),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(10, 0, 0, 0),
-                Margin = new Padding(0, 4, 0, 4),
+                Padding = new Padding(22, 0, 12, 0),
+                Margin = new Padding(0, 6, 0, 10),
+                Tag = "ui:tool",
+                Radius = 12,
+                Ghost = true,
             };
+            UIThemeHelper.Apply(button);
+            return button;
         }
 
         #region 主页：硬盘状态卡片（需求 4）
@@ -750,8 +802,10 @@ namespace FlyDisk
         /// </summary>
         private void UpdateSessionCards(CacheStats? stats)
         {
-            panelCards.Visible = _sessions.Count > 0;
-            if (_sessions.Count == 0)
+            bool hasCards = _sessions.Count > 0;
+            panelCards.Visible = hasCards;
+            splitterLogCards.Visible = hasCards;   // 没有会话时日志铺满，不留下无意义的拖动条
+            if (!hasCards)
             {
                 ClearHomeCards();
                 return;
@@ -787,46 +841,72 @@ namespace FlyDisk
             catch { return null; }
         }
 
-        /// <summary>建一张空卡片（文本随后由 <see cref="UpdateHomeCard"/> 填）</summary>
+        /// <summary>
+        /// 建一张空卡片（文本随后由 <see cref="UpdateHomeCard"/> 填）。
+        ///
+        /// 2026-12-11 重做：以前是 330×152 + 一组写死的行高（20/22/32/24），125%/150% 下字体
+        /// 已经按 DPI 放大而标签高度没有跟着量，标题和"温度"就会叠在一起、温度上下被裁。
+        /// 现在：
+        /// * 字号收敛成一套（标题 10.5 粗体 / 温度 18 等宽粗体 / 正文 10.5 / 指标 9.5 等宽）；
+        /// * 每个标签高度 = 字体实测行高 + 4，卡片高度 = 各行高度之和 + 内边距；
+        /// * 全部尺寸经 <see cref="DpiScale"/> 从 96 DPI 逻辑值换算。
+        /// </summary>
         private HomeCard CreateHomeCard()
         {
-            var root = new Panel
+            int padX = DpiScale.S(this, 16);
+            int padY = DpiScale.S(this, 12);
+
+            var root = new AntdUI.Panel
             {
-                Width = 292,
-                Height = 128,
-                Margin = new Padding(0, 0, 0, 8),
-                Padding = new Padding(8, 6, 8, 6),
-                BorderStyle = BorderStyle.FixedSingle,
-                BackColor = ThemeManager.Palette.CanvasBg,
+                Width = DpiScale.S(this, 330),
+                Padding = new Padding(padX, padY, padX, padY),
+                Margin = DpiScale.Pad(this, 0, 0, 0, 6),
+                Radius = DpiScale.S(this, 12),
+                BorderWidth = Math.Max(1f, DpiScale.SF(this, 1f)),
+                BorderColor = ThemeManager.Palette.Border,
+                Back = ThemeManager.Palette.CardBg,
+                // 父容器（cardsFlow）是卡片白，四角同色即可，不需要再画一块别的底
+                BackColor = ThemeManager.Palette.CardBg,
             };
 
-            Label MakeLabel(int height, bool bold, bool secondary = false)
+            AntdUI.Label MakeLabel(Font font)
             {
-                return new Label
+                return new AntdUI.Label
                 {
-                    Dock = DockStyle.Top,
                     AutoSize = false,
-                    Height = height,
                     AutoEllipsis = true,
                     TextAlign = ContentAlignment.MiddleLeft,
-                    Font = new Font("Microsoft YaHei UI", bold ? 9.5F : 9F,
-                        bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point, 134),
-                    ForeColor = secondary ? ThemeManager.Palette.TextSecondary : ThemeManager.Palette.TextPrimary,
+                    Font = font,
+                    // 按字体实际行高定高：行高随 DPI 变，这里必须"量"出来而不是写死
+                    Height = DpiScale.LineHeight(this, font) + DpiScale.S(this, 4),
                 };
             }
 
-            // Dock=Top 的顺序是"后加的先占顶部"：按显示顺序倒着加
-            Label metrics = MakeLabel(20, bold: false, secondary: true);
-            Label status = MakeLabel(22, bold: false);
-            Label mode = MakeLabel(22, bold: false);
-            Label temperature = MakeLabel(24, bold: true);
-            Label title = MakeLabel(24, bold: true);
+            AntdUI.Label title = MakeLabel(UIThemeHelper.UiFont(10.5f, FontStyle.Bold));
+            AntdUI.Label temperature = MakeLabel(UIThemeHelper.MonoFont(18f, FontStyle.Bold));
+            AntdUI.Label mode = MakeLabel(UIThemeHelper.UiFont(10.5f));
+            AntdUI.Label status = MakeLabel(UIThemeHelper.UiFont(10.5f));
+            AntdUI.Label metrics = MakeLabel(UIThemeHelper.MonoFont(9.5f));
 
-            root.Controls.Add(metrics);
-            root.Controls.Add(status);
-            root.Controls.Add(mode);
-            root.Controls.Add(temperature);
-            root.Controls.Add(title);
+            int width = root.Width - padX * 2;
+            int y = padY;
+            (AntdUI.Label Label, int GapAfter)[] rows =
+            {
+                (title, 2),
+                (temperature, 3),
+                (mode, 2),
+                (status, 2),
+                (metrics, 0),
+            };
+
+            foreach ((AntdUI.Label label, int gapAfter) in rows)
+            {
+                label.SetBounds(padX, y, width, label.Height);
+                y += label.Height + DpiScale.S(this, gapAfter);
+                root.Controls.Add(label);
+            }
+
+            root.Height = y + padY;
 
             return new HomeCard
             {
@@ -1161,7 +1241,15 @@ namespace FlyDisk
 
         private void Form1_Load(object sender, EventArgs e)
         {
-            // 启动提示：**一次 AppendText 写入、三行文字**（文本里带 \n），只产生一次 UI 刷新。
+            // 统一外观：遍历整棵控件树，给 AntdUI 控件 / 带 ui:* 角色的容器上色、圆角、字体。
+            UIThemeHelper.Apply(this);
+            UpdateNavSelection();
+
+            // 侧栏「机械硬盘小知识」卡片：填满"关于"按钮以下的剩余空间（窗口越高，卡片越大、文字越多）
+            navRail.Resize += (s, e) => LayoutNavBottom();
+            LayoutNavBottom();
+
+            // 启动提示：**一次写入、三行文字**（文本里带 \n），只产生一次 UI 刷新。
             // 内容是 Beta 免责 + 脱机说明 + 帮助指路，替代原先散成三条的启动日志。
             Log(Locale.T("main.log.startupNotice"));
 
@@ -1179,8 +1267,6 @@ namespace FlyDisk
             // 与启动日志同处一处，是为了让"提示"落在用户启动后正好能看到的位置。
             CheckForUpdates();
 
-            // 右下角的 GitHub 徽标：同样后台下载，失败就保持隐藏（见 LoadGitHubBadge）。
-            LoadGitHubBadge();
         }
 
         /// <summary>
@@ -1207,154 +1293,6 @@ namespace FlyDisk
                 // async void 入口：异常不能再往外抛（会走 Application.ThreadException）。
                 // 检查更新纯属锦上添花，出任何事都静默。
                 LogService.DebugFile($"检查更新失败（已忽略）：{ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// 主页右下角那枚 GitHub 徽标（shields.io 的 star 数小图），点击跳到仓库。
-        /// **URL 末尾必须带 `.png`**：shields.io 默认回的是 SVG，WinForms 的 <see cref="PictureBox"/> 显示不了。
-        /// </summary>
-        private const string GitHubBadgeUrl =
-            "https://img.shields.io/github/stars/XuanJade/HDD-Supercharger.png?style=flat-square&logo=github&logoColor=white&color=blue";
-
-        /// <summary>徽标下载用的客户端（与 <see cref="UpdateService"/> 那只分开：用途不同、互不影响）</summary>
-        private static readonly HttpClient BadgeHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
-
-        /// <summary>
-        /// 徽标的磁盘缓存（**与帮助文档同一处**：<see cref="ServiceConstants.DataDirectory"/>，
-        /// 即 `%ProgramData%\FlyDisk\`）：每次启动先用它把图显示出来（离线也有图），再联网取新的、
-        /// 成功就替换并覆盖写回。写不进去（目录受限等）也不影响使用，只是下次还得联网。
-        /// </summary>
-        private static readonly string BadgeCachePath =
-            Path.Combine(ServiceConstants.DataDirectory, "github-badge.png");
-
-        /// <summary>
-        /// 装好右下角那一行：**先摆默认态（提示语 + "（点击前往）"默认文字），读到卡片再换成图**
-        /// （见 <see cref="BadgeCachePath"/>）。卡片来源有两处——先本地缓存、再联网，谁先拿到用谁。
-        /// 两处都没拿到就停在默认文字上：它同样可点击，所以右下角任何时候都进得去仓库。
-        /// </summary>
-        private async void LoadGitHubBadge()
-        {
-            // ① 默认态：先把"按钮"的默认文字摆出来（此刻就能点进仓库）
-            ShowBadgePlaceholder();
-
-            // ② 本地缓存里有卡片就立刻换上（同步读盘，毫秒级，不联网也能看到图）
-            if (TryShowCachedBadge())
-            {
-                LogService.DebugFile("GitHub 徽标：已用本地缓存显示，正在联网刷新…");
-            }
-
-            // ③ 再联网取新的；成功了才替换（失败/无网就留下 ② 的缓存图或 ① 的默认文字）
-            try
-            {
-                byte[] bytes = await BadgeHttp.GetByteArrayAsync(GitHubBadgeUrl);
-                ShowBadgeImage(DecodeImage(bytes));
-                TrySaveBadgeCache(bytes);
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"GitHub 徽标下载失败，沿用缓存（没有则只留默认文字）：{ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// 显示"按钮"的默认态：一行 = 提示语 + "（点击前往）"占位文字（占的就是卡片的位置）。
-        /// 卡片（本地缓存或联网图）一到就由 <see cref="ShowBadgeImage"/> 把它换掉。
-        /// </summary>
-        private void ShowBadgePlaceholder()
-        {
-            picGitHub.Visible = false;
-            lblStarHint.Visible = true;
-            CenterStarPanel();
-        }
-
-        /// <summary>把缓存里的徽标显示出来；缓存不存在或读坏了就返回 false（只落诊断日志）。</summary>
-        private bool TryShowCachedBadge()
-        {
-            try
-            {
-                if (!File.Exists(BadgeCachePath)) return false;
-
-                ShowBadgeImage(DecodeImage(File.ReadAllBytes(BadgeCachePath)));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"GitHub 徽标缓存读取失败，已忽略：{ex.Message}");
-                return false;
-            }
-        }
-
-        /// <summary>把刚下到的图覆盖写回缓存；失败只落日志（下次启动就没缓存可用，仅此而已）。</summary>
-        private static void TrySaveBadgeCache(byte[] bytes)
-        {
-            try
-            {
-                // 数据目录由帮助文档在启动时建过，这里再兜一次（万一它落盘失败）
-                Directory.CreateDirectory(ServiceConstants.DataDirectory);
-                File.WriteAllBytes(BadgeCachePath, bytes);
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"GitHub 徽标缓存写入失败：{ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// 解码图片。<see cref="Image.FromStream"/> 要求流在图片的**整个生命周期**内保持打开，
-        /// 所以先克隆一份脱离流再放行 using——否则流一关，用它的图就废了。
-        /// </summary>
-        private static Image DecodeImage(byte[] bytes)
-        {
-            using var stream = new MemoryStream(bytes);
-            using Image raw = Image.FromStream(stream);
-            return new Bitmap(raw);
-        }
-
-        /// <summary>换上新图并摆位（旧的图要释放）；首次显示与联网刷新走过同一条路。</summary>
-        private void ShowBadgeImage(Image image)
-        {
-            Image? previous = picGitHub.Image;
-            picGitHub.Image = image;
-            previous?.Dispose();
-
-            // 卡片就位：把"（点击前往）"默认文字换掉（两者占同一个位置）
-            picGitHub.Visible = true;
-            lblStarHint.Visible = true;
-            CenterStarPanel();
-        }
-
-        /// <summary>
-        /// 把"提示语 + 卡片"这一行贴到内容区右下角：**行尾右贴边、上贴状态栏**，提示紧挨其左
-        /// （"→"正好指向它）。行尾就是卡片图或它的默认文字"（点击前往）"——两者占同一位置。
-        ///
-        /// 尺寸要等图片下完 / 文字量好才知道，故位置不在 Designer 里定，而在这一行显示之后在这里算。
-        /// </summary>
-        private void CenterStarPanel()
-        {
-            const int margin = 4;
-
-            // 提示语铺满侧栏底部这一行；徽标（下到了才有）挂在它下面居中
-            lblStarHint.Bounds = new Rectangle(0, 0, starPanel.ClientSize.Width, lblStarHint.Height);
-
-            if (!picGitHub.Visible) return;
-
-            picGitHub.Left = Math.Max(0, (starPanel.ClientSize.Width - picGitHub.Width) / 2);
-            picGitHub.Top = lblStarHint.Bottom + margin;
-        }
-
-        /// <summary>
-        /// 点"求 star 提示"或 GitHub 徽标：用系统默认浏览器打开仓库页。打不开不是大事，只落诊断日志。
-        /// </summary>
-        private void OpenGitHubRepo(object? sender, EventArgs e)
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo(StarUrl) { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"打开 GitHub 仓库失败：{ex.Message}");
             }
         }
 
@@ -2790,6 +2728,7 @@ namespace FlyDisk
             if (HasTargetWork)
             {
                 btnStartStop.Enabled = false;
+                btnStartStop.Type = AntdUI.TTypeMini.Default;
                 btnStartStop.Text = Locale.T(_targetOperationPending && _targetOperationStarting
                     ? "main.button.starting" : "main.button.stopping");
                 lblTargetStatus.Text = IsAnyTargetStopping ? Locale.T("engine.stop.pending") : btnStartStop.Text;
@@ -2798,6 +2737,7 @@ namespace FlyDisk
 
             // 本地加速（唯一形态）
             btnStartStop.Enabled = true;
+            btnStartStop.Type = anyRunning ? AntdUI.TTypeMini.Error : AntdUI.TTypeMini.Primary;
 
             if (multiSession)
             {
@@ -2815,6 +2755,7 @@ namespace FlyDisk
                 // 但"没有任何会话"是确定的未运行状态，必须把停止过程中残留的状态文案刷掉。
                 if (!anyRunning) lblTargetStatus.Text = Locale.T("main.status.iscsiNotListening");
                 btnStartStop.Text = Locale.T(anyRunning ? "main.button.stop" : "main.button.start");
+                btnStartStop.Type = anyRunning ? AntdUI.TTypeMini.Error : AntdUI.TTypeMini.Primary;
                 return;
             }
 
@@ -2830,11 +2771,13 @@ namespace FlyDisk
                     ? stats.SourceGuardMessage
                     : Locale.T("main.status.iscsiListening", stats.ListenEndpoint, linkState);
                 btnStartStop.Text = Locale.T("main.button.stop");
+                btnStartStop.Type = AntdUI.TTypeMini.Error;
             }
             else
             {
                 lblTargetStatus.Text = Locale.T("main.status.iscsiNotListening");
                 btnStartStop.Text = Locale.T("main.button.start");
+                btnStartStop.Type = AntdUI.TTypeMini.Primary;
             }
         }
 
@@ -2905,7 +2848,18 @@ namespace FlyDisk
             // 而语言字典里的多行文案写作 "\n"（JSON 转义），所以在这里统一归一化到 Environment.NewLine。
             string normalized = message.Replace("\r\n", "\n").Replace('\r', '\n')
                                        .Replace("\n", Environment.NewLine);
-            txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {normalized}{Environment.NewLine}");
+
+            // AntdUI.Input 没有 AppendText：拼 Text 后把插入点放到末尾，AutoScroll=true 会跟到底部。
+            string line = $"[{DateTime.Now:HH:mm:ss}] {normalized}{Environment.NewLine}";
+            txtLog.Text = (txtLog.Text ?? string.Empty) + line;
+            txtLog.SelectionStart = (txtLog.Text ?? string.Empty).Length;
+            txtLog.SelectionLength = 0;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            WindowCorners.Apply(this);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

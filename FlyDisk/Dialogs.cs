@@ -76,16 +76,46 @@ namespace FlyDisk
         private static DialogResult Show(IWin32Window? owner, string body, string title,
             MessageBoxButtons buttons, MessageBoxIcon icon)
         {
-            // 确认框把默认焦点压在"否 / 取消"上：误按回车不该替用户做决定
-            MessageBoxDefaultButton defaultButton = buttons == MessageBoxButtons.YesNo
-                ? MessageBoxDefaultButton.Button2
-                : buttons == MessageBoxButtons.OKCancel
-                    ? MessageBoxDefaultButton.Button2
-                    : MessageBoxDefaultButton.Button1;
+            _ = icon;   // AntdUI 弹窗暂不画系统图标；保留参数与调用方兼容
 
-            return owner == null
-                ? MessageBox.Show(body, title, buttons, icon, defaultButton)
-                : MessageBox.Show(owner, body, title, buttons, icon, defaultButton);
+            // 确认框把默认焦点压在"否 / 取消"上：误按回车不该替用户做决定。
+            // FlowDirection=RightToLeft：数组第一项排最右，所以"否 / 取消"放最右。
+            MessageForm.ButtonSpec[] specs;
+            DialogResult defaultResult;
+            DialogResult cancelResult;
+            if (buttons == MessageBoxButtons.YesNo)
+            {
+                specs = new[]
+                {
+                    new MessageForm.ButtonSpec(Locale.T("dialog.no"), DialogResult.No, false, true),
+                    new MessageForm.ButtonSpec(Locale.T("dialog.yes"), DialogResult.Yes, true, false),
+                };
+                defaultResult = DialogResult.No;
+                cancelResult = DialogResult.No;
+            }
+            else if (buttons == MessageBoxButtons.OKCancel)
+            {
+                specs = new[]
+                {
+                    new MessageForm.ButtonSpec(Locale.T("dialog.cancel"), DialogResult.Cancel, false, true),
+                    new MessageForm.ButtonSpec(Locale.T("dialog.ok"), DialogResult.OK, true, false),
+                };
+                defaultResult = DialogResult.Cancel;
+                cancelResult = DialogResult.Cancel;
+            }
+            else
+            {
+                specs = new[]
+                {
+                    new MessageForm.ButtonSpec(Locale.T("dialog.ok"), DialogResult.OK, true, true),
+                };
+                defaultResult = DialogResult.OK;
+                cancelResult = DialogResult.OK;
+            }
+
+            using var form = new MessageForm(title, body, specs, defaultResult, cancelResult);
+            form.StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
+            return owner == null ? form.ShowDialog() : form.ShowDialog(owner);
         }
 
         #endregion
@@ -114,52 +144,66 @@ namespace FlyDisk
         /// 自绘的分支框。正文用只读文本框（可选中复制，长原因不会撑爆窗口），
         /// 按钮从右往左排：最右是"什么都不做"。
         /// </summary>
-        private sealed class ChoiceForm : ThemedForm
+        private sealed class ChoiceForm : AntdUI.Window
         {
             /// <summary>用户选择的下标；默认就是最后一项（关闭 = 什么都不做）</summary>
             public int ChosenIndex { get; private set; }
 
-            private readonly TextBox _body = new();
-            private Button? _cancelButton;
+            private readonly AntdUI.PageHeader _header = new();
+            private readonly AntdUI.Input _body = new();
+            private AntdUI.Button? _cancelButton;
 
             public ChoiceForm(string title, string body, string[] choices)
             {
                 ChosenIndex = choices.Length - 1;
 
                 Text = title;
-                ClientSize = new Size(540, 300);
-                FormBorderStyle = FormBorderStyle.FixedDialog;
+                AutoScaleMode = AutoScaleMode.Dpi;
+                AutoScaleDimensions = new SizeF(96F, 96F);
+                ClientSize = new Size(600, 370);
+                FormBorderStyle = FormBorderStyle.None;
                 MaximizeBox = false;
                 MinimizeBox = false;
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.CenterParent;
+                Icon = AppIcon.Current;
 
-                _body.Location = new Point(14, 14);
-                _body.Size = new Size(512, 214);
+                _header.Dock = DockStyle.Top;
+                _header.Height = 54;
+                _header.Text = title;
+                _header.ShowButton = true;
+                _header.ShowIcon = true;
+                _header.MaximizeBox = false;
+                _header.MinimizeBox = false;
+                _header.DragMove = true;
+                try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
+
+                _body.Location = new Point(14, 70);
+                _body.Size = new Size(572, 218);
                 _body.Multiline = true;
                 _body.ReadOnly = true;
                 _body.WordWrap = true;
-                _body.ScrollBars = ScrollBars.Vertical;
-                _body.BorderStyle = BorderStyle.None;
+                _body.AutoScroll = true;
                 _body.TabStop = false;
-                _body.BackColor = ThemeManager.Palette.InputBg;
-                _body.ForeColor = ThemeManager.InputTextColor;
+                _body.Tag = "ui:detail";
                 _body.Text = body;
                 Controls.Add(_body);
+                Controls.Add(_header);
 
                 // 从右往左排：最后一项固定在右下角
-                const int gap = 8;
-                const int width = 112;
-                const int height = 30;
+                const int gap = 10;
+                const int width = 132;
+                const int height = 40;
                 int right = ClientSize.Width - 14;
                 for (int i = choices.Length - 1; i >= 0; i--)
                 {
-                    var button = new Button
+                    var button = new AntdUI.Button
                     {
                         Text = choices[i],
                         Size = new Size(width, height),
-                        Location = new Point(right - width, 252),
-                        UseVisualStyleBackColor = true,
+                        Location = new Point(right - width, 310),
+                        Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                        Radius = UIThemeHelper.ControlRadius,
                     };
                     int index = i;
                     button.Click += (_, _) =>
@@ -175,14 +219,16 @@ namespace FlyDisk
 
                 // 不设 AcceptButton（Enter 不选任何分支）；Esc 等价于"什么都不做"
                 CancelButton = _cancelButton;
+                UIThemeHelper.ApplyDpiScale(this);
+                UIThemeHelper.Apply(this);
             }
 
             protected override void OnShown(EventArgs e)
             {
                 base.OnShown(e);
-                ThemeManager.ApplyDarkScrollbar(_body);
                 // 不要默认全选：光标停在开头，焦点落在"什么都不做"那个按钮上
-                _body.Select(0, 0);
+                _body.SelectionStart = 0;
+                _body.SelectionLength = 0;
                 if (_cancelButton != null) ActiveControl = _cancelButton;
             }
         }

@@ -45,15 +45,15 @@ namespace FlyDisk
         /// </summary>
         private void InitializeComponent()
         {
-            tabPages = new Theming.ThemedTabControl();
-            pageBrief = new TabPage();
+            tabPages = new AntdUI.Tabs();
+            pageBrief = new AntdUI.TabPage();
             briefView = new BriefView();
             diskBar = new Panel();
-            lblDiskPicker = new Label();
-            cmbDisk = new ComboBox();
-            pageDetail = new TabPage();
-            textBox1 = new TextBox();
-            chkTopMost = new CheckBox();
+            lblDiskPicker = new AntdUI.Label();
+            cmbDisk = new AntdUI.Select();
+            pageDetail = new AntdUI.TabPage();
+            textBox1 = new AntdUI.Input();
+            chkTopMost = new RoundedCheckbox();
             tabPages.SuspendLayout();
             pageBrief.SuspendLayout();
             diskBar.SuspendLayout();
@@ -63,8 +63,8 @@ namespace FlyDisk
             // tabPages
             // 
             // 两页只渲染"当前选中的那一页"（切换时再渲一次），见 Inspector.Render
-            tabPages.Controls.Add(pageBrief);
-            tabPages.Controls.Add(pageDetail);
+            tabPages.Pages.Add(pageBrief);
+            tabPages.Pages.Add(pageDetail);
             tabPages.Dock = DockStyle.Fill;
             tabPages.Location = new Point(0, 0);
             tabPages.Name = "tabPages";
@@ -83,7 +83,6 @@ namespace FlyDisk
             pageBrief.Size = new Size(792, 421);
             pageBrief.TabIndex = 0;
             pageBrief.Text = "简要";
-            pageBrief.UseVisualStyleBackColor = true;
             // 
             // diskBar
             // 
@@ -93,24 +92,23 @@ namespace FlyDisk
             diskBar.Location = new Point(0, 0);
             diskBar.Name = "diskBar";
             diskBar.Padding = new Padding(12, 4, 12, 4);
-            diskBar.Size = new Size(792, 32);
+            diskBar.Size = new Size(792, 52);
             diskBar.TabIndex = 1;
             // 
             // lblDiskPicker
             // 
-            lblDiskPicker.AutoSize = true;
-            lblDiskPicker.Location = new Point(12, 8);
+            lblDiskPicker.AutoSize = false;
+            lblDiskPicker.Size = new Size(64, 24);
+            lblDiskPicker.Location = new Point(12, 14);
             lblDiskPicker.Name = "lblDiskPicker";
-            lblDiskPicker.Size = new Size(59, 17);
             lblDiskPicker.TabIndex = 0;
             lblDiskPicker.Text = "选择盘";
             // 
             // cmbDisk
             // 
-            cmbDisk.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbDisk.Location = new Point(80, 4);
+            cmbDisk.Location = new Point(80, 6);
             cmbDisk.Name = "cmbDisk";
-            cmbDisk.Size = new Size(300, 25);
+            cmbDisk.Size = new Size(300, 36);
             cmbDisk.TabIndex = 1;
             // 
             // briefView
@@ -131,7 +129,6 @@ namespace FlyDisk
             pageDetail.Size = new Size(792, 421);
             pageDetail.TabIndex = 1;
             pageDetail.Text = "详细";
-            pageDetail.UseVisualStyleBackColor = true;
             // 
             // textBox1
             // 
@@ -141,33 +138,34 @@ namespace FlyDisk
             textBox1.Multiline = true;
             textBox1.Name = "textBox1";
             textBox1.ReadOnly = true;
-            textBox1.ScrollBars = ScrollBars.Both;
+            textBox1.AutoScroll = true;
             textBox1.Size = new Size(786, 415);
             textBox1.TabIndex = 0;
             textBox1.WordWrap = false;
+            textBox1.Tag = "ui:log";
             // 
             // chkTopMost
             // 
             // 置顶开关贴在窗口底部：它管的是**整个窗口**，所以不能放进任何一页里（两页都要看得见）
-            chkTopMost.AutoSize = true;
+            chkTopMost.AutoSize = false;
             chkTopMost.Dock = DockStyle.Bottom;
-            chkTopMost.Location = new Point(0, 429);
+            chkTopMost.Location = new Point(0, 409);
             chkTopMost.Name = "chkTopMost";
-            chkTopMost.Padding = new Padding(10, 3, 0, 3);
-            chkTopMost.Size = new Size(800, 21);
+            chkTopMost.Padding = new Padding(10, 4, 0, 4);
+            chkTopMost.Size = new Size(800, 42);
             chkTopMost.TabIndex = 1;
             chkTopMost.Text = "窗口置顶";
-            chkTopMost.UseVisualStyleBackColor = true;
             chkTopMost.CheckedChanged += chkTopMost_CheckedChanged;
             // 
             // Inspector
             // 
-            AutoScaleDimensions = new SizeF(7F, 17F);
-            AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(800, 450);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(800, 490);
             // **先加"边"控件、后加 Fill**：docking 按 Controls 集合的顺序处理，Fill 放最后才吃剩下的那块
-            Controls.Add(chkTopMost);
+            // AntdUI.Tabs 的 Fill 会覆盖后加的 Bottom 控件；先加 Fill，再加底部条。
             Controls.Add(tabPages);
+            Controls.Add(chkTopMost);
             Name = "Inspector";
             Text = "检查器";
             tabPages.ResumeLayout(false);
@@ -182,14 +180,14 @@ namespace FlyDisk
 
         #endregion
 
-        private Theming.ThemedTabControl tabPages;
-        private TabPage pageBrief;
+        private AntdUI.Tabs tabPages;
+        private AntdUI.TabPage pageBrief;
         private BriefView briefView;
         private Panel diskBar;
-        private Label lblDiskPicker;
-        private ComboBox cmbDisk;
-        private TabPage pageDetail;
-        private TextBox textBox1;
-        private CheckBox chkTopMost;
+        private AntdUI.Label lblDiskPicker;
+        private AntdUI.Select cmbDisk;
+        private AntdUI.TabPage pageDetail;
+        private AntdUI.Input textBox1;
+        private RoundedCheckbox chkTopMost;
     }
 }

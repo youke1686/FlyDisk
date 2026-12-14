@@ -16,6 +16,8 @@
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
 //
 // 新增（2026-12-09，施工计划第 3 批）：重联硬盘页（需求 2）。
+// 2026-12-10 AntdUI 美化：CheckedListBox/Button/TextBox/Label 全换成 AntdUI 控件；
+// 每块脱机盘是一行 48px 高的卡片，整行可点（点击行 = 切换勾选）。
 
 using System;
 using System.Collections.Generic;
@@ -47,19 +49,23 @@ namespace FlyDisk
         private readonly Action _configChanged;
         private readonly Action<string> _log;
 
-        private readonly Label _title = new();
-        private readonly Label _hint = new();
-        private readonly CheckedListBox _list = new();
-        private readonly Button _refresh = new();
-        private readonly Button _onlineSelected = new();
-        private readonly Button _onlineAll = new();
-        private readonly CheckBox _autoAfterStop = new();
-        private readonly Label _autoWarning = new();
-        private readonly TextBox _result = new();
+        private readonly AntdUI.Label _hint = new();
+        private readonly FlowLayoutPanel _list = new();
+        private readonly AntdUI.Button _refresh = new();
+        private readonly AntdUI.Button _onlineSelected = new();
+        private readonly AntdUI.Button _onlineAll = new();
+        private readonly RoundedCheckbox _autoAfterStop = new();
+        private readonly AntdUI.Label _autoWarning = new();
+        private readonly AntdUI.Input _result = new();
         private readonly FlowLayoutPanel _buttons = new();
+        private readonly Panel _bottom = new();
+        private readonly Panel _autoPanel = new();
 
-        /// <summary>脱机盘清单（与 <see cref="_list"/> 的下标一一对应）</summary>
+        /// <summary>脱机盘清单（与 <see cref="_checks"/> 的下标一一对应）</summary>
         private List<PhysicalDiskInfo> _disks = new();
+
+        /// <summary>每块脱机盘一个勾选框（与 <see cref="_disks"/> 同序）</summary>
+        private readonly List<AntdUI.Checkbox> _checks = new();
 
         /// <summary>会话全停后没有引擎可借时用的临时实例（首次联机时创建）</summary>
         private TargetService? _fallbackEngine;
@@ -74,12 +80,62 @@ namespace FlyDisk
             _configChanged = configChanged;
             _log = log;
 
+            // UserControl 不会被 WinForms 自动缩放子控件 ⇒ 声明 Dpi 基准，实际尺寸全部走 DpiScale。
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(DpiScale.DesignDpi, DpiScale.DesignDpi);
+
             Dock = DockStyle.Fill;
-            Padding = new Padding(16, 12, 16, 12);
 
             BuildLayout();
             BindStaticText();
             RefreshDisks();
+            UIThemeHelper.Apply(this);
+            ApplyDpi();
+        }
+
+        /// <summary>
+        /// 按当前 DPI 重排"写死的逻辑高度"（底栏、按钮行、提示行、每行卡片）。
+        /// 这些值原来都是 96 DPI 的像素常量，125% 下不变、字体却放大了 1.25 倍，文字就会贴边/被裁。
+        /// </summary>
+        private void ApplyDpi()
+        {
+            Padding = DpiScale.Pad(this, 20, 14, 20, 14);
+
+            _list.Padding = DpiScale.Pad(this, 0, 4, 0, 0);
+            _buttons.Height = DpiScale.S(this, 54);
+
+            // 提示/警告都是"两行说明文字"：高度按字体实际行高量，不再写死 52/46
+            int hintWidth = Math.Max(DpiScale.S(this, 200), ClientSize.Width - Padding.Horizontal);
+            _hint.Height = DpiScale.TextHeight(this, _hint.Font, _hint.Text, hintWidth) + DpiScale.S(this, 6);
+            _autoWarning.Height = Math.Max(DpiScale.S(this, 42),
+                DpiScale.TextHeight(this, _autoWarning.Font, _autoWarning.Text, hintWidth) + DpiScale.S(this, 4));
+            _autoAfterStop.Height = Math.Max(DpiScale.S(this, 34), DpiScale.LineHeight(this, _autoAfterStop.Font) + DpiScale.S(this, 10));
+
+            // 底栏高度跟着内容走：勾选框 + 警告 + 至少 90（结果框）。
+            // 写死 230 在 150%/200% 下会不够，警告最后一行会被底栏裁掉。
+            _autoPanel.Height = _autoAfterStop.Height + _autoWarning.Height + DpiScale.S(this, 4);
+            _bottom.Height = Math.Max(DpiScale.S(this, 230),
+                _buttons.Height + _autoPanel.Height + DpiScale.S(this, 90));
+
+            foreach ((AntdUI.Button button, int logical) in new[]
+                     {
+                         (_refresh, ButtonRefreshWidth),
+                         (_onlineSelected, ButtonSelectedWidth),
+                         (_onlineAll, ButtonAllWidth),
+                     })
+            {
+                button.Size = DpiScale.Sz(this, logical, 40);
+                button.Margin = DpiScale.Pad(this, 0, 4, 10, 0);
+                button.Radius = DpiScale.S(this, 10);
+            }
+
+            foreach (Control row in _list.Controls)
+            {
+                row.Height = DpiScale.S(this, 48);
+                row.Margin = DpiScale.Pad(this, 0, 0, 0, 8);
+                row.Padding = DpiScale.Pad(this, 14, 0, 14, 0);
+            }
+            ResizeRows();
         }
 
         #region 布局
@@ -88,29 +144,37 @@ namespace FlyDisk
         {
             // 列表（Fill 先加 ⇒ 最后铺满剩余空间）
             _list.Dock = DockStyle.Fill;
-            _list.CheckOnClick = true;
-            _list.IntegralHeight = false;
-            _list.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point, 134);
+            _list.FlowDirection = FlowDirection.TopDown;
+            _list.WrapContents = false;
+            _list.AutoScroll = true;
+            _list.BackColor = Color.Transparent;
+            _list.Padding = new Padding(0, 4, 0, 0);
             _list.Name = "reonlineList";
+            _list.ClientSizeChanged += (s, e) => ResizeRows();
+            _list.Tag = "ui:transparent";
 
             // 底部：自动联机开关 + 警告 + 结果 + 按钮
-            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 214, Name = "reonlineBottom" };
+            _bottom.Dock = DockStyle.Bottom;
+            _bottom.Name = "reonlineBottom";
+            _bottom.Tag = "ui:transparent";
+
             _result.Dock = DockStyle.Fill;
             _result.Multiline = true;
             _result.ReadOnly = true;
-            _result.ScrollBars = ScrollBars.Vertical;
+            _result.AutoScroll = true;
+            _result.WordWrap = true;
             _result.Name = "reonlineResult";
-            _result.BackColor = ThemeManager.IsDark ? Color.Black : Color.White;
-            _result.ForeColor = ThemeManager.IsDark ? Color.White : Color.Black;
+            _result.Tag = "ui:log";
+            _result.Font = UIThemeHelper.MonoFont(10f);
 
             _buttons.Dock = DockStyle.Bottom;
-            _buttons.Height = 44;
             _buttons.FlowDirection = FlowDirection.LeftToRight;
             _buttons.WrapContents = false;
             _buttons.Name = "reonlineButtons";
-            ConfigureButton(_refresh, 110);
-            ConfigureButton(_onlineSelected, 150);
-            ConfigureButton(_onlineAll, 130);
+            _buttons.Tag = "ui:transparent";
+            ConfigureButton(_refresh, 120);
+            ConfigureButton(_onlineSelected, 160);
+            ConfigureButton(_onlineAll, 140);
             _buttons.Controls.Add(_refresh);
             _buttons.Controls.Add(_onlineSelected);
             _buttons.Controls.Add(_onlineAll);
@@ -118,42 +182,97 @@ namespace FlyDisk
             _onlineSelected.Click += (s, e) => OnlineChecked();
             _onlineAll.Click += (s, e) => OnlineAll();
 
-            var autoPanel = new Panel { Dock = DockStyle.Top, Height = 72, Name = "reonlineAuto" };
+            _autoPanel.Dock = DockStyle.Top;
+            _autoPanel.Name = "reonlineAuto";
+            _autoPanel.Tag = "ui:transparent";
+
+            _autoWarning.Dock = DockStyle.Top;
+            _autoWarning.AutoSize = false;
+            _autoWarning.TextMultiLine = true;
+            _autoWarning.ForeColor = Color.Gray;
+            _autoWarning.Name = "lblAutoWarning";
+            _autoWarning.Tag = "ui:secondary";
+
             _autoAfterStop.Dock = DockStyle.Top;
             _autoAfterStop.AutoSize = false;
-            _autoAfterStop.Height = 28;
             _autoAfterStop.Name = "chkAutoAfterStop";
             _autoAfterStop.Checked = _config.AutoReonlineAfterStop;
+            _autoAfterStop.Font = UIThemeHelper.UiFont(10.5f);
             _autoAfterStop.CheckedChanged += (s, e) =>
             {
                 _config.AutoReonlineAfterStop = _autoAfterStop.Checked;
                 _configChanged();
                 UpdateAutoWarning();
             };
-            _autoWarning.Dock = DockStyle.Top;
-            _autoWarning.AutoSize = false;
-            _autoWarning.Height = 40;
-            _autoWarning.ForeColor = Color.Gray;
-            _autoWarning.Name = "lblAutoWarning";
 
-            autoPanel.Controls.Add(_autoWarning);
-            autoPanel.Controls.Add(_autoAfterStop);
+            _autoPanel.Controls.Add(_autoWarning);
+            _autoPanel.Controls.Add(_autoAfterStop);
 
-            bottom.Controls.Add(_result);
-            bottom.Controls.Add(_buttons);
-            bottom.Controls.Add(autoPanel);
+            _bottom.Controls.Add(_result);
+            _bottom.Controls.Add(_buttons);
+            _bottom.Controls.Add(_autoPanel);
 
             Controls.Add(_list);
-            Controls.Add(bottom);
+            Controls.Add(_bottom);
             Controls.Add(_hint);
-            Controls.Add(_title);
         }
 
-        private static void ConfigureButton(Button button, int width)
+        // 96 DPI 逻辑宽度：ApplyDpi 时统一换算成设备像素
+        private const int ButtonRefreshWidth = 120;
+        private const int ButtonSelectedWidth = 160;
+        private const int ButtonAllWidth = 140;
+
+        private void ConfigureButton(AntdUI.Button button, int width)
         {
             button.AutoSize = false;
-            button.Size = new Size(width, 32);
-            button.Margin = new Padding(0, 6, 10, 0);
+            button.Size = DpiScale.Sz(this, width, 40);
+            button.Margin = DpiScale.Pad(this, 0, 4, 10, 0);
+            button.Radius = DpiScale.S(this, 10);
+        }
+
+        /// <summary>一行 = 一张圆角卡片 + 一个勾选框；点击整行也切换勾选（大目标）。</summary>
+        private AntdUI.Checkbox AddRow(PhysicalDiskInfo disk, string text)
+        {
+            var row = new AntdUI.Panel
+            {
+                Height = DpiScale.S(this, 48),
+                Width = Math.Max(DpiScale.S(this, 320), _list.ClientSize.Width - DpiScale.S(this, 4)),
+                Margin = DpiScale.Pad(this, 0, 0, 0, 8),
+                Padding = DpiScale.Pad(this, 14, 0, 14, 0),
+                Radius = DpiScale.S(this, 10),
+                BorderWidth = MathF.Max(1f, DpiScale.SF(this, 1f)),
+                Tag = "ui:card",
+            };
+            var check = new RoundedCheckbox
+            {
+                Dock = DockStyle.Fill,
+                Text = text,
+                Font = UIThemeHelper.UiFont(11f),
+            };
+            row.Controls.Add(check);
+            row.Click += (s, e) => check.Checked = !check.Checked;
+            _list.Controls.Add(row);
+            return check;
+        }
+
+        private void ResizeRows()
+        {
+            int width = Math.Max(DpiScale.S(this, 320), _list.ClientSize.Width - DpiScale.S(this, 4));
+            foreach (Control row in _list.Controls) row.Width = width;
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            UIThemeHelper.Apply(this);
+            ApplyDpi();
+        }
+
+        /// <summary>跨屏 DPI 变化：UserControl 子控件不会被 WinForms 重排，这里手工重算。</summary>
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            ApplyDpi();
         }
 
         /// <summary>
@@ -162,17 +281,14 @@ namespace FlyDisk
         /// </summary>
         private void BindStaticText()
         {
-            _title.Dock = DockStyle.Top;
-            _title.AutoSize = false;
-            _title.Height = 34;
-            _title.Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold, GraphicsUnit.Point, 134);
-            _title.Text = Locale.T("nav.reonline");
+            // 页面标题由左导航表达，这里不再放「重联硬盘」大标题（用户明确要求去掉）。
 
             _hint.Dock = DockStyle.Top;
             _hint.AutoSize = false;
-            _hint.Height = 46;
-            _hint.ForeColor = Color.Gray;
+            _hint.Height = 52;
+            _hint.Tag = "ui:secondary";
             _hint.Text = Locale.T("page.reonline.desc");
+            _hint.TextMultiLine = true;
 
             _refresh.Text = Locale.T("reonline.refresh");
             _onlineSelected.Text = Locale.T("reonline.selected");
@@ -203,25 +319,36 @@ namespace FlyDisk
         /// <summary>重新枚举脱机盘（联机动作后盘会从清单里消失，所以每次动作完都刷一次）</summary>
         private void RefreshDisks()
         {
-            _list.Items.Clear();
-            _disks = new List<PhysicalDiskInfo>();
+            _list.SuspendLayout();
             try
             {
-                foreach (PhysicalDiskInfo disk in PhysicalDiskHandle.Enumerate())
-                {
-                    if (disk.IsOnline) continue;   // 联机盘没什么可"重新联机"的
-                    _disks.Add(disk);
-                    _list.Items.Add(DescribeDisk(disk));
-                }
+                foreach (Control row in _list.Controls.Cast<Control>().ToList()) row.Dispose();
+                _list.Controls.Clear();
+                _checks.Clear();
+                _disks = new List<PhysicalDiskInfo>();
 
-                if (_disks.Count == 0)
+                try
                 {
-                    _result.Text = Locale.T("reonline.none");
+                    foreach (PhysicalDiskInfo disk in PhysicalDiskHandle.Enumerate())
+                    {
+                        if (disk.IsOnline) continue;   // 联机盘没什么可"重新联机"的
+                        _disks.Add(disk);
+                        _checks.Add(AddRow(disk, DescribeDisk(disk)));
+                    }
+
+                    if (_disks.Count == 0)
+                    {
+                        _result.Text = Locale.T("reonline.none");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _result.Text = Locale.T("main.msg.enumerateFailed", ex.Message);
                 }
             }
-            catch (Exception ex)
+            finally
             {
-                _result.Text = Locale.T("main.msg.enumerateFailed", ex.Message);
+                _list.ResumeLayout();
             }
 
             UpdateAutoWarning();
@@ -235,7 +362,7 @@ namespace FlyDisk
 
         private bool AnyChecked()
         {
-            return _list.CheckedIndices.Count > 0;
+            return _checks.Any(c => c.Checked);
         }
 
         private TargetService CurrentEngine()
@@ -253,7 +380,10 @@ namespace FlyDisk
                 return;
             }
 
-            var picked = _list.CheckedIndices.Cast<int>().Select(index => _disks[index]).ToList();
+            var picked = _checks.Select((check, index) => (check, index))
+                .Where(pair => pair.check.Checked)
+                .Select(pair => _disks[pair.index])
+                .ToList();
             OnlineDisks(picked);
         }
 

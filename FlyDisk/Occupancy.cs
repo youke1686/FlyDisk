@@ -171,10 +171,10 @@ namespace FlyDisk
     /// </summary>
     internal sealed class OccupancyProgressForm : ThemedForm
     {
-        private readonly ProgressBar _bar = new();
-        private readonly Label _lblInfo = new();
-        private readonly Label _lblCount = new();
-        private readonly Button _btnCancel = new();
+        private readonly AntdUI.Progress _bar = new();
+        private readonly AntdUI.Label _lblInfo = new();
+        private readonly AntdUI.Label _lblCount = new();
+        private readonly AntdUI.Button _btnCancel = new();
         private readonly PhysicalDiskInfo _disk;
         private readonly CancellationTokenSource _cts = new();
 
@@ -197,7 +197,9 @@ namespace FlyDisk
             _disk = disk;
 
             Text = Locale.T("occupy.title.progress");
-            ClientSize = new Size(470, 170);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(500, 220);   // 底部按钮留出 36 逻辑像素
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -207,34 +209,38 @@ namespace FlyDisk
 
             _lblInfo.AutoSize = false;
             _lblInfo.Location = new Point(12, 10);
-            _lblInfo.Size = new Size(446, 34);
+            _lblInfo.Size = new Size(476, 46);
+            _lblInfo.Tag = "ui:secondary";
             _lblInfo.Text = total > 1
                 ? Locale.T("occupy.progress.multi", index, total, DiskText.Short(disk.DiskNumber))
                   + "\n" + Locale.T("occupy.progress.info")
                 : Locale.T("occupy.progress.info");
 
-            _bar.Location = new Point(12, 48);
-            _bar.Size = new Size(446, 18);
+            _bar.Location = new Point(12, 64);
+            _bar.Size = new Size(476, 12);
             // 用真实进度：总进程数在枚举句柄表后就能确定，比跑马灯更能说明"还在动"
-            _bar.Style = ProgressBarStyle.Continuous;
-            _bar.Minimum = 0;
-            _bar.Maximum = 1;
+            _bar.Fill = ThemeManager.Palette.Accent;
+            _bar.Back = ThemeManager.Palette.Border;
+            _bar.Radius = 6;
+            _bar.Value = 0f;
 
             _lblCount.AutoSize = false;
-            _lblCount.Location = new Point(12, 74);
-            _lblCount.Size = new Size(446, 24);
+            _lblCount.Location = new Point(12, 86);
+            _lblCount.Size = new Size(476, 28);
+            _lblCount.Tag = "ui:secondary";
             _lblCount.Text = Locale.T("occupy.progress.count", 0, 0);
 
-            _btnCancel.Location = new Point(348, 130);
-            _btnCancel.Size = new Size(110, 28);
+            _btnCancel.Location = new Point(366, 144);
+            _btnCancel.Size = new Size(122, 40);
+            _btnCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _btnCancel.Text = Locale.T("common.cancel");
-            _btnCancel.UseVisualStyleBackColor = true;
             _btnCancel.Click += (_, _) => Cancel();
 
             Controls.Add(_lblInfo);
             Controls.Add(_bar);
             Controls.Add(_lblCount);
             Controls.Add(_btnCancel);
+            UIThemeHelper.ApplyDpiScale(this);
         }
 
         protected override void OnShown(EventArgs e)
@@ -281,8 +287,7 @@ namespace FlyDisk
                 BeginInvoke(() =>
                 {
                     if (IsDisposed) return;
-                    _bar.Maximum = Math.Max(1, total);
-                    _bar.Value = Math.Min(scanned, _bar.Maximum);
+                    _bar.Value = total > 0 ? Math.Min(1f, (float)scanned / total) : 0f;
                     _lblCount.Text = Locale.T("occupy.progress.count", scanned, total);
                 });
             }
@@ -327,15 +332,16 @@ namespace FlyDisk
     ///
     /// 空结果 / 扫描失败时列表与底部框隐藏，顶部框拉满整个窗口（避免出现空列表和空详情）。
     /// </summary>
-    internal sealed class OccupancyResultForm : ThemedForm
+    internal sealed class OccupancyResultForm : AntdUI.Window
     {
         private const int MarginSize = 12;
-        private const int ContentWidth = 616;
+        private const int ContentWidth = 676;
 
-        private readonly Button _btnClose = new();
-        private readonly RichTextBox _top = new();
-        private readonly ListBox _list = new();
-        private readonly RichTextBox _detail = new();
+        private readonly AntdUI.PageHeader _header = new();
+        private readonly AntdUI.Button _btnClose = new();
+        private readonly AntdUI.Input _top = new();
+        private readonly SimpleList _list = new();
+        private readonly AntdUI.Input _detail = new();
         private readonly PhysicalDiskInfo _disk;
         private readonly OccupancyScanResult _result;
         private readonly bool _accelerated;
@@ -348,38 +354,56 @@ namespace FlyDisk
             _accelerated = accelerated;
 
             Text = Locale.T("occupy.title.result");
-            ClientSize = new Size(640, 560);
-            MinimumSize = new Size(520, 420);   // 再小就会让列表与底部框重叠
-            FormBorderStyle = FormBorderStyle.Sizable;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(700, 650);
+            MinimumSize = new Size(560, 500);
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             CancelButton = _btnClose;
+            Icon = AppIcon.Current;
 
-            // 顶部：盘信息 + 汇总（红头也在这里）
-            _top.Location = new Point(MarginSize, MarginSize);
-            _top.Size = new Size(ContentWidth, 104);
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Text;
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
+
+            // 顶部：盘信息 + 汇总
+            _top.Location = new Point(MarginSize, 66);
+            _top.Size = new Size(ContentWidth, 110);
+            _top.Multiline = true;
+            _top.ReadOnly = true;
+            _top.AutoScroll = true;
+            _top.WordWrap = true;
+            _top.Tag = "ui:detail";
             _top.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            ConfigureBox(_top);
 
-            // 中间：程序列表（与选盘框同一个主题样式）
-            _list.Location = new Point(MarginSize, 124);
-            _list.Size = new Size(ContentWidth, 150);
+            // 中间：程序列表
+            _list.Location = new Point(MarginSize, 186);
+            _list.Size = new Size(ContentWidth, 170);
             _list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _list.IntegralHeight = false;
-            _list.HorizontalScrollbar = true;
             _list.SelectedIndexChanged += (_, _) => ShowSelectedOccupant();
 
-            // 底部：选中程序的详细信息（窗口拉高时它跟着变高）
-            _detail.Location = new Point(MarginSize, 282);
-            _detail.Size = new Size(ContentWidth, 226);
+            // 底部：选中程序的详细信息
+            _detail.Location = new Point(MarginSize, 366);
+            _detail.Size = new Size(ContentWidth, 204);
+            _detail.Multiline = true;
+            _detail.ReadOnly = true;
+            _detail.AutoScroll = true;
+            _detail.WordWrap = true;
+            _detail.Tag = "ui:detail";
             _detail.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            ConfigureBox(_detail);
 
-            _btnClose.Size = new Size(110, 28);
+            _btnClose.Size = new Size(120, 40);
             _btnClose.Text = Locale.T("common.close");
-            _btnClose.UseVisualStyleBackColor = true;
             _btnClose.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _btnClose.Location = new Point(ClientSize.Width - MarginSize - _btnClose.Width,
                 ClientSize.Height - MarginSize - _btnClose.Height);
@@ -389,30 +413,20 @@ namespace FlyDisk
             Controls.Add(_list);
             Controls.Add(_detail);
             Controls.Add(_btnClose);
+            Controls.Add(_header);
+            UIThemeHelper.ApplyDpiScale(this);
         }
 
-        private static void ConfigureBox(RichTextBox box)
+        protected override void OnLoad(EventArgs e)
         {
-            box.Multiline = true;
-            box.ReadOnly = true;
-            box.ScrollBars = RichTextBoxScrollBars.Both;
-            box.WordWrap = false;
-            box.TabStop = false;          // 打开时不抢焦点，也就不会出现"整段被选中"的样子
-            box.BackColor = ThemeManager.Palette.InputBg;
-            box.ForeColor = ThemeManager.InputTextColor;
+            base.OnLoad(e);
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-
-            // 深色下 ThemeManager 会把输入框强制成 FixedSingle 边框，而 RichEdit 画这条边用的是
-            // 系统“浅色应用”的颜色 ⇒ 深色底上一圈白线。与选盘框一样按回 None；
-            // 顺序要紧：改 BorderStyle 会重建句柄，必须排在深色滚动条之前。
-            _top.BorderStyle = BorderStyle.None;
-            _detail.BorderStyle = BorderStyle.None;
-            ThemeManager.ApplyDarkScrollbar(_top);
-            ThemeManager.ApplyDarkScrollbar(_detail);
 
             RenderTop();
 
@@ -424,31 +438,29 @@ namespace FlyDisk
                 _top.Anchor = AnchorStyles.Top | AnchorStyles.Bottom
                               | AnchorStyles.Left | AnchorStyles.Right;
                 _top.Size = new Size(ContentWidth, _btnClose.Top - MarginSize - _top.Top);
-                _top.Select(0, 0);
+                _top.SelectionStart = 0;
+                _top.SelectionLength = 0;
                 ActiveControl = _btnClose;
                 return;
             }
 
             FillList();
-            _top.Select(0, 0);
+            _top.SelectionStart = 0;
+            _top.SelectionLength = 0;
             ActiveControl = _list;   // 让用户可以直接用方向键切换程序
         }
 
         /// <summary>顶部只读框：红头（仅查到占用时）+ 盘名 / 时间 / 汇总。</summary>
         private void RenderTop()
         {
-            _top.Clear();
-
+            var text = new StringBuilder();
             if (IsOccupied(_result))
             {
-                _top.SelectionColor = ThemeManager.Palette.DangerText;
-                _top.AppendText(Locale.T("occupy.result.occupied", DiskText.Short(_disk.DiskNumber)));
-                _top.AppendText("\n\n");
+                text.AppendLine(Locale.T("occupy.result.occupied", DiskText.Short(_disk.DiskNumber)));
+                text.AppendLine();
             }
-
-            _top.SelectionColor = ThemeManager.InputTextColor;
-            _top.AppendText(RenderSummary(_disk, _result, _accelerated));
-
+            text.Append(RenderSummary(_disk, _result, _accelerated));
+            _top.Text = text.ToString();
             _top.SelectionStart = 0;
             _top.SelectionLength = 0;
         }
@@ -466,26 +478,23 @@ namespace FlyDisk
             });
 
             foreach (OccupantInfo occupant in _occupants)
-                _list.Items.Add(Locale.T("occupy.result.item", occupant.Name, occupant.HandleCount));
+                _list.Add(Locale.T("occupy.result.item", occupant.Name, occupant.HandleCount));
 
-            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+            if (_list.Count > 0) _list.SelectedIndex = 0;
             else ShowSelectedOccupant();
         }
 
         /// <summary>切换列表项时刷新底部框；没有选中项时显示提示语。</summary>
         private void ShowSelectedOccupant()
         {
-            _detail.Clear();
-            _detail.SelectionColor = ThemeManager.InputTextColor;
-
             int index = _list.SelectedIndex;
             if (index < 0 || index >= _occupants.Count)
             {
-                _detail.AppendText(Locale.T("occupy.result.selectHint"));
+                _detail.Text = Locale.T("occupy.result.selectHint");
                 return;
             }
 
-            _detail.AppendText(RenderOccupant(_occupants[index]));
+            _detail.Text = RenderOccupant(_occupants[index]);
             _detail.SelectionStart = 0;
             _detail.SelectionLength = 0;
         }
