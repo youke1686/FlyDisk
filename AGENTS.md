@@ -14,7 +14,7 @@
 
 **当前状态（2026-12-14 更新）**
 
-- 分支 `feature/dual-mode` = `1f3a859`（文档整理 + AntdUI 并线，领先 `origin` 5 个提交，**未推送**）；`main` = `0590664`；发布 tag `v0.2.0-beta` = `0247aab`。
+- 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；`main` = `0590664`；发布 tag `v0.2.0-beta` = `0247aab`。
 - 静态测试 **298/298 通过**（AntdUI 并线后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
@@ -298,7 +298,7 @@ D:\机械增压\FlyDisk\
 - **当前状态**：`feature/dual-mode` 可能领先远端；新窗口先 `git log --oneline origin/feature/dual-mode..HEAD` 看未推送提交，再决定 push/PR。
   - **2026-12-10 例外**：本次界面重构（7 项需求）按用户要求**只推 `hdd`（HDD-Supercharger），不推 `origin`**；
     两个 remote 会暂时分叉，下次同步前先确认用户意图。
-  - **2026-12-14**：本地新增 3 个提交（`a0159df` 文档、`3eae988` AntdUI 并线、`1f3a859` 文档），**尚未推送**；
+  - **2026-12-14**：本地新增若干提交（文档整理、`3eae988` AntdUI 并线、文档同步），**尚未推送**；
     推送时按本节规则同时推 `origin` 与 `hdd`（除非用户另有指示）。
 
 ### 4.4 单位
