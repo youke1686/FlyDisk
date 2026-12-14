@@ -15,15 +15,16 @@
 **当前状态（2026-12-14 更新）**
 
 - 分支 `feature/dual-mode` = `2451ca1`（仅文档提交）；`main` 已合并同一分支（`0590664`）；发布 tag `v0.2.0-beta` = `0247aab`。
-- 静态测试 **272/273 通过**（1 项失败是既有环境用例「缓冲排空后快路恢复」，系统内存越过 95% 水位时必现；以最新 RESULT 为准）。
-- 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线。
+- 静态测试 **298/298 通过**（AntdUI 并线后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
+- 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
+  **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
 - **界面重构（2026-12-09，7 项需求）已落地**：左导航 + 右内容区、主页双信息区 + 硬盘温度/状态卡片、机械硬盘小知识、
   快捷工具（快速测速 / 详细报告 / SMART）、重联硬盘页（多选 / 全部 / 停止后自动联机）、三档模式、任务计划开机自启。
   施工计划与逐批记录见 `docs/UI导航重构与主页改版_施工计划_20261209.md`。
-- **下一步（2026-12-14 已拍板）**：① 先把 **AntdUI 并回主线**（`docs/AntdUI并回主线_施工计划_20261214.md`，恢复 `FlyDisk` 身份、引擎零改动）；
-  ② 再做 **W8.2 数据安全收口**（21 条审查问题里的 5 条 P0，见 `docs/数据安全收口_施工清单_20261214.md`）；
-  ③ 最后回到多会话 iSCSI POC（先做 POC-0 生死判定，不写产品代码）。
+- **下一步（2026-12-14 已拍板）**：① 做 **W8.2 数据安全收口**（21 条审查问题里的 5 条 P0，见 `docs/数据安全收口_施工清单_20261214.md`）；
+  ② 再回到多会话 iSCSI POC（先做 POC-0 生死判定，不写产品代码）。
   理由：写回 / 日志 / 停止链上有 5 条"已确认写可能丢"的路径，多会话会成倍放大。
+  （AntdUI 并回主线已于 2026-12-14 完成：构建 0 错误、298/298，方案见归档 `归档/docs_20261214/AntdUI并回主线_施工计划_20261214.md`。）
 - 已定未落地：W8.0「写入中」判据改为先测速率再刷写（`TODO.md`）——已并入 W8.2 的 A-3。
 - 界面重构的**真机验收**未做（SMART 读数 / 测速对比 / 自启重启 / 三档启动）；本机沙箱无法枚举物理盘。
 - 工作区可能领先远端：先 `git log --oneline origin/feature/dual-mode..HEAD` 看未推送提交。
@@ -37,7 +38,8 @@
 ---
 
 > 当前进度：W2–W7 已完成；**W8.0 停止安全门真机 6 条用例全部跑完**（安全属性全过，容器截断后校验不可用的缺陷已修）；W8.1 的 P0、P1a、P1b-1、接收/发送无锁化与 fork 攒批已落地；远程功能已整体下线（§2.5）；
-> **2026-12-09 界面重构 7 项需求已落地**（左导航 / 主页双信息区 / 小知识 / 快捷工具 / 重联硬盘 / 三档模式 / 开机自启），静态测试 **272/273**；P1b-2（源盘 OVERLAPPED）见 §2.8。
+> **2026-12-09 界面重构 7 项需求已落地**（左导航 / 主页双信息区 / 小知识 / 快捷工具 / 重联硬盘 / 三档模式 / 开机自启）；
+> **2026-12-14 AntdUI 并回主线**（构建 0 错误、**298/298**），静态测试基线随之上调；P1b-2（源盘 OVERLAPPED）见 §2.8。
 
 > **最高优先工作规则（先计划、后动手）**：任何修改都必须**先给出书面修改计划，等待用户明确确认后再动手**。
 > 不得边想边改，不得未经确认改动任何文件。计划至少写清：改哪些功能、每处怎么改、为什么、影响面/风险、需要用户敲定的细节。
@@ -63,7 +65,7 @@
 
 | 层 | 命名空间 | 主要内容 |
 |---|---|---|
-| 界面层 | `FlyDisk` | `Form1`（左导航 + 页面宿主 + 启停/状态栏/日志/小知识）、`Settings`、`Inspector`、`PickerForm`、`L2Manage`、`ModeManage`、`L2Verify` UI、`HelpDocument`、`UpdateService`、`Program`、`TriviaRotation`（小知识轮换）、`AutostartService`（任务计划自启）、`Pages/ReonlinePage`、`Tools/`（SMART / 详细报告 / 快速测速） |
+| 界面层 | `FlyDisk` | `Form1`（AntdUI 窗口 + 左导航 + 页面宿主 + 启停/状态栏/日志/小知识）、`Settings`、`Inspector`、`PickerForm`、`L2Manage`、`ModeManage`、`L2Verify` UI、`HelpDocument`、`UpdateService`、`Program`、`MessageForm`/`SplashForm`/`PickerList`/`SimpleList`/`UiCard`/`RoundedCheckbox`/`SplitterBar`/`UIThemeHelper`（AntdUI 弹窗、遮罩、列表与主题）、`TriviaRotation`、`AutostartService`、`Pages/ReonlinePage`、`Pages/AboutPage`、`Tools/`（SMART / 详细报告 / 快速测速） |
 | 引擎层 | `FlyDisk.Engine` | `TargetService`、`CachedPhysicalDisk`、`PhysicalDiskHandle`、`IBlockSource`、`CacheService`（L1）、`SsdCacheService`（L2）、`IscsiInitiator`、`LogService`、`SystemMemory`、`L2Verifier`、`CloneVolumeFlush`/`CloneVolumeStopGate`、`ScsiParallelTarget`（W8.1）、`SmartCounterReader`/`SmartInfoReader`（SMART 展示，不参与账本判据） |
 | 模型层 | `FlyDisk.Models` | `DiskConfig`/`DiskModeConfig`/`CachePolicy`、`CacheStats`、`ConfigService`、`ServiceConstants` |
 | 主题层 | `FlyDisk.Theming` | `ThemeManager`/`ThemePalette`/`ThemedForm`/`ThemedTabControl`/`AppIcon`/`ShortcutIcon` |
@@ -212,8 +214,7 @@ D:\机械增压\FlyDisk\
 ├── docs/
 │   ├── README.md                        # 文档索引（当前有效 / 已归档）
 │   ├── 双模式设计_安全与极速.md
-│   ├── AntdUI并回主线_施工计划_20261214.md   # 第 0.5 批：UI 并线（先做）
-│   ├── 数据安全收口_施工清单_20261214.md     # W8.2：审查复核 + 施工清单
+│   ├── 数据安全收口_施工清单_20261214.md     # W8.2：审查复核 + 施工清单（当前入口）
 │   ├── 分支审查_flydisk-next_问题清单_20261213.md  # 审查原始证据（21 条）
 │   ├── 多会话iSCSI_POC_施工计划.md
 │   ├── W8.0_停止安全门_真机验收记录.md
@@ -230,8 +231,9 @@ D:\机械增压\FlyDisk\
 │   ├── FlyDisk.slnx / FlyDisk.csproj / app.manifest
 │   ├── Form1.cs / Settings.cs / Inspector.cs / PickerForm.cs / L2Manage.cs / ModeManage.cs
 │   ├── L2Verify.cs / HelpDocument.cs / 帮助文档.html / UpdateService.cs / Program.cs
+│   ├── MessageForm.cs / SplashForm.cs / PickerList.cs / SimpleList.cs / UiCard.cs / RoundedCheckbox.cs / SplitterBar.cs / UIThemeHelper.cs  # AntdUI 弹窗/遮罩/列表/主题
 │   ├── TriviaRotation.cs / AutostartService.cs     # 小知识轮换 / 任务计划自启
-│   ├── Pages/     # 左导航里的页面（ReonlinePage）
+│   ├── Pages/     # 左导航里的页面（ReonlinePage / AboutPage）
 │   ├── Tools/     # 快捷工具窗口（SmartInfoForm / ReportForm / BenchForm）
 │   ├── Engine/ Models/ Theming/ Localization/ Licenses/ icons/
 │   └── bin/ obj/ .vs/      # 生成产物，禁止手改
@@ -261,7 +263,7 @@ D:\机械增压\FlyDisk\
   `dotnet build "D:\机械增压\FlyDisk\FlyDisk\FlyDisk.csproj" -c Debug -o "D:\机械增压\_build\UI" --nologo`
 - 测试：
   `dotnet build "D:\机械增压\_测试\UI\UI.Tests.csproj" -c Debug -o "D:\机械增压\_build\UITests" --nologo`
-  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **272/273**（W8.0 +18、W8.1 P0 +13、P1a +30、P1b-1 +9、写代次环形表 +5、界面重构 +47），以最新 RESULT 为准；
+  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **298/298**（AntdUI 并线后含 +26 项 UI/高 DPI 用例；W8.0 +18、W8.1 P0 +13、P1a +30、P1b-1 +9、写代次环形表 +5、界面重构 +47），以最新 RESULT 为准；
   唯一失败项「缓冲排空后快路恢复」在系统内存 > 95% 时必现（L1 被水位保护关闭），空闲时复跑即过。
   界面截图：`FlyDisk.UI.Tests.exe --shots` 会把主窗口各页与三个工具窗截图写到 `_build\UITests\shots\`。
 - 基准：`w81_bench.ps1 -Drive <盘符> -SizeMB 64 -Tag hit-on`（diskspd QD 扫描，结果落 `docs/测试报告/W8.1`）。
@@ -309,7 +311,7 @@ D:\机械增压\FlyDisk\
 |---|---|
 | 目标框架 | .NET 10.0（`net10.0-windows`） |
 | 语言 | nullable、隐式 using；`AllowUnsafeBlocks` 必需（CacheService 指针 + PhysicalDiskHandle 原始扇区） |
-| 外部依赖 | `FlyDisk.ISCSI`（仓库内 fork，源自 NuGet ISCSI 1.5.6）+ `DiskAccessLibrary.Win32` 1.6.3，LGPL-3.0；`System.ServiceProcess.ServiceController` 10.0.12 |
+| 外部依赖 | `FlyDisk.ISCSI`（仓库内 fork，源自 NuGet ISCSI 1.5.6）+ `DiskAccessLibrary.Win32` 1.6.3，LGPL-3.0；`System.ServiceProcess.ServiceController` 10.0.12；`AntdUI` 2.4.22（Apache-2.0，WinForms 控件与主题） |
 | 管理员 | `app.manifest` requireAdministrator |
 | 数据目录 | `%ProgramData%\FlyDisk\`：`config.json`（可手改）、`state.json`（不要手改）、`debug-security.log`、`crash.log`、帮助文档；L2 在 `<卷根>\FlyDisk.Cache\<身份散列>\`（`cache.dat`/`index.bin`/可选 `wb.journal`）。JSON 有 `SchemaVersion`，不符改名 `.old` 出厂重置；v4 账本不支持降级 |
 | 解决方案 | `FlyDisk/FlyDisk.slnx`（主程序 + FlyDisk.ISCSI） |

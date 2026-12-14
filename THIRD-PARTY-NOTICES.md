@@ -12,6 +12,7 @@
 | DiskAccessLibrary | 1.6.3 | `Disk` 等磁盘基类（`CachedPhysicalDisk` 继承 `Disk`） | LGPL-3.0-or-later | 同上 |
 | DiskAccessLibrary.Win32 | 1.6.3 | `PhysicalDiskControl`：磁盘几何，联机状态，设备号，设备描述符 | LGPL-3.0-or-later | 同上 |
 | System.ServiceProcess.ServiceController | 10.0.12 | 启动 MSiSCSI 服务 | MIT | `dotnet-runtime-LICENSE-MIT.txt` + `ServiceController-THIRD-PARTY-NOTICES.txt` |
+| AntdUI | 2.4.22 | WinForms 控件与主题（窗口 / 导航 / 按钮 / 输入 / 卡片 / 深浅色），主框架与 T1–T4 弹窗使用 | Apache-2.0 | `AntdUI-LICENSE-Apache-2.0.txt` |
 
 **版权声明**
 
@@ -19,6 +20,8 @@
   - 来源：https://github.com/TalAloni/iSCSIConsole ，https://github.com/TalAloni/DiskAccessLibrary
 - System.ServiceProcess.ServiceController：Copyright (c) .NET Foundation and Contributors
   - 来源：https://github.com/dotnet/dotnet
+- AntdUI：Copyright (c) AntdUI contributors
+  - 来源：https://github.com/AntdUI/AntdUI
 
 **LGPL-3.0 合规要点（前三个库）**
 
@@ -105,6 +108,7 @@
 | `ServiceController-THIRD-PARTY-NOTICES.txt` | .NET 运行时所用第三方组件声明（随该程序集分发） |
 | `fusion-pixel-font-LICENSE-OFL.txt` | Fusion Pixel Font 字体本体 |
 | `fusion-pixel-font-LICENSE-MIT.txt` | Fusion Pixel Font 工具链 |
+| `AntdUI-LICENSE-Apache-2.0.txt` | AntdUI（WinForms 控件与主题） |
 
 ---
 
@@ -116,6 +120,7 @@
 
 - LGPL-3.0-or-later 组件（FlyDisk.ISCSI，DiskAccessLibrary，DiskAccessLibrary.Win32）：LGPLv3 明确允许与 GPLv3 作品组合，方向兼容；仍须满足第一节的声明与可替换要求。
 - MIT 组件（System.ServiceProcess.ServiceController）：MIT 与 GPLv3 兼容，保留版权与许可声明即可。
+- Apache-2.0 组件（AntdUI）：与 GPLv3 双向兼容；保留版权与许可声明，`AntdUI.dll` 可替换。
 - Fusion Pixel Font（SIL OFL 1.1）：字体以资源形式随程序分发，字体本身继续适用 OFL，不因宿主程序改用 GPLv3 而改变；OFL 亦明确不限制作该字体渲染出的内容与宿主软件代码。
 
 上述第三方代码并未并入本项目自身的 GPL 授权范围，各自许可证互不影响。
