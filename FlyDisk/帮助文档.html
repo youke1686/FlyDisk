@@ -618,7 +618,7 @@
 <ul>
     <li><strong>安全模式</strong>：写透传 + 保守读；适合文档、邮件、账本等不能丢的数据。512 B / 非对齐的部分写如果命中缓存，会先拼成整块再刷新，不再把整块作废。</li>
     <li><strong>极速模式</strong>：读侧 L2 激进准入、顺序流采样 1/16、read-around 32 块（只填 L1）；<strong>写侧已启用 RAM 写回（W6-2）</strong>——整块写先确认到内存并立即返回（部分写需先读旧块再打补丁），后台在“写回窗口”（默认 2 秒）内按 LBA 合并落盘；脏数据上限 = min(物理内存/8, 2 GiB)。Windows 的 FLUSH / FUA 会同步落盘。<strong>掉电会丢掉窗口内尚未落盘的写</strong>（勾选「掉电保护」可消除这个窗口，见下）。</li>
-    <li><strong>掉电保护 / 写回窗口</strong>：窗口可在模式管理里改（500–10000 ms）。勾选「掉电保护」（需该盘有 L2 缓存卷）后，写请求先追加到 <code>wb.journal</code> 并落盘，再确认；崩溃 / 断电后下次启动会先重放日志到源盘，然后把 L2 账本标记为“需校验”。不勾选则只保证“窗口内可能丢”，文件系统仍不会因此损坏。「L2 管理」清空缓存会一并删除 <code>wb.journal</code>。</li>
+    <li><strong>掉电保护 / 写回窗口</strong>：窗口可在模式管理里改（500–10000 ms）。勾选「掉电保护」（需该盘有 L2 缓存卷）后，写请求先追加到 <code>wb.journal</code> 并落盘，再确认。崩溃 / 断电后下次启动会<strong>无条件</strong>定位并处理这块盘的写回日志（不依赖本次模式或是否启用 L2）：非空日志一律弹出强警告，三选——<strong>重放</strong> / <strong>忽略这些写</strong>（需再次确认永久丢失 N 块）/ <strong>先终止</strong>（默认）；重放成功后才自动截断日志，重放后 L2 账本标记为“需校验”。不勾选则只保证“窗口内可能丢”，文件系统仍不会因此损坏。「L2 管理」清空缓存<strong>永不删除 <code>wb.journal</code></strong>（日志按下次启动的强警告流程处理）。</li>
     <li>极速模式固定 L1 水位 85% / 95%、L2 保守线 95%、ghost 2.0；设置页里的 L1 / L2 调参只影响安全模式。</li>
     <li>状态栏会显示「安全 N · 极速 M」；检查器详细页也会列出当前会话的模式与读/写策略。</li>
 </ul>
@@ -659,7 +659,7 @@
     <li><strong>索引内存预算</strong>：启动前会按“槽数 × 58 B + ghost × 40 B”估算常驻内存；超过物理内存的 10% 会拒绝启动，并提示你把块大小调大或降低 L2 上限。这是为了避免极端配置在启动时分配几十 GB 数组。</li>
 <li><strong>新建</strong>：末尾加一行空行，从下拉里选盘、选 L2 所在卷、填上限。</li>
     <li><strong>删除</strong>：移除这一行<strong>并删除它的缓存文件</strong>，释放硬盘空间。</li>
-    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容，实占归 0；下次加速会自动重建。</li>
+    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容（容器/索引），实占归 0；<strong>写回日志 <code>wb.journal</code> 会被保留</strong>，按下次启动的强警告流程处理；下次加速会自动重建。</li>
     
     
     <li><strong>选中一行</strong>后，窗口底部会显示这一行的完整详情（盘、卷、上限、实占、块大小、索引内存、启用、状态），列太窄时也可以在这里看全并复制。</li>
@@ -1055,7 +1055,7 @@
 <ul>
     <li><strong>Safe</strong>: write-through + conservative reads; for documents, mail, ledgers and anything you cannot lose. A 512 B / unaligned partial write that hits the cache is merged into the whole block and refreshed instead of invalidating the whole block.</li>
     <li><strong>Speed</strong>: read side uses aggressive L2 admission, sequential-stream sampling 1/16, and 32-block read-around (L1 only); the <strong>write side now uses RAM write-back (W6-2)</strong> — full-block writes are acknowledged into RAM immediately (partial writes read the old block and patch it first), then flushed in the background within the "write window" (default 2 s), merged in LBA order. Dirty cap = min(physical RAM / 8, 2 GiB). Windows FLUSH / FUA are flushed synchronously. <strong>A power loss loses writes still inside the window</strong> (enable write-back protection to close that window; see below).</li>
-    <li><strong>Power-loss protection / write window</strong>: the window is configurable in Mode Management (500–10000 ms). With <strong>write-back protection</strong> enabled (requires an L2 cache volume for that disk), each write is appended to <code>wb.journal</code> and flushed before it is acknowledged; after a crash/power loss the journal is replayed to the source disk at next startup, and the L2 ledger is marked "needs verification". Without it, writes inside the window may be lost, but the filesystem is not corrupted by the cache itself. Clearing L2 in L2 Management also deletes <code>wb.journal</code>.</li>
+    <li><strong>Power-loss protection / write window</strong>: the window is configurable in Mode Management (500–10000 ms). With <strong>write-back protection</strong> enabled (requires an L2 cache volume for that disk), each write is appended to <code>wb.journal</code> and flushed before it is acknowledged. After a crash/power loss, the next startup <strong>always</strong> locates and handles that disk's journal (regardless of the current mode or whether L2 is enabled): any non-empty journal shows a strong warning with three choices — <strong>Replay</strong> / <strong>Ignore these writes</strong> (requires a second confirmation that N blocks will be permanently lost) / <strong>Abort</strong> (default); the journal is truncated only after a successful replay, and the L2 ledger is marked "needs verification". Without it, writes inside the window may be lost, but the filesystem is not corrupted by the cache itself. Clearing L2 in L2 Management <strong>never deletes <code>wb.journal</code></strong> (the journal is handled by the startup strong-warning flow).</li>
     <li>Speed mode fixes L1 watermarks 85% / 95%, L2 conservative line 95%, ghost 2.0; the L1/L2 tuning fields in Settings affect Safe mode only.</li>
     <li>The status bar shows "Safe N · Speed M"; the Inspector detail page also lists the session mode and read/write policies.</li>
 </ul>
