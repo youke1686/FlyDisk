@@ -415,6 +415,9 @@ def main():
     parser.add_argument("--path", help="在卷上使用的已有文件（默认自动创建一个探测文件）")
     parser.add_argument("--retries", type=int, default=3, help="“尝试落锁”的重试次数（默认 3）")
     parser.add_argument("--strict", action="store_true", help="不重试，失败一次就终止")
+    parser.add_argument("--baseline-only", action="store_true", help="只重复测无人工句柄时的基线落锁（测误拒频率）")
+    parser.add_argument("--baseline-repeat", type=int, default=10, help="--baseline-only 的重复次数（默认 10）")
+    parser.add_argument("--hold-lock", type=int, default=0, help="锁住卷并保持 N 秒，观察锁住期间 IO 与解锁后卷状态")
     # 内部用：由子进程持有句柄，供"跨进程"用例使用
     parser.add_argument("--hold", help=argparse.SUPPRESS)
     parser.add_argument("--hold-access", default="0x80", help=argparse.SUPPRESS)
@@ -474,6 +477,68 @@ def main():
         except OSError as ex:
             print(f"目录创建失败（目录类用例将跳过）：{ex}")
             created_dir = False
+
+        if args.baseline_only:
+            print(f"\n== 基线重复（无人工句柄，共 {args.baseline_repeat} 次） ==")
+            ok_count = 0
+            fail_codes = []
+            for i in range(1, args.baseline_repeat + 1):
+                ok, err = lock_cycle(letter)
+                if ok:
+                    ok_count += 1
+                    print(f"    #{i}: 成功")
+                else:
+                    fail_codes.append(err)
+                    print(f"    #{i}: 失败 err={err} ({ctypes.FormatError(err).strip()})")
+                poke_volume(letter)
+                time.sleep(0.15)
+            print(f"结果：成功 {ok_count}/{args.baseline_repeat}，失败错误码 {fail_codes}")
+            return 0
+
+        if args.hold_lock > 0:
+            print(f"\n== 锁住期间 IO / 解锁后状态（保持 {args.hold_lock}s） ==")
+            handle = open_volume(letter)
+            ok, err = lock_volume(handle)
+            print(f"锁卷: {'成功' if ok else '失败 err=' + str(err)}")
+            if not ok:
+                close(handle)
+                return 2
+            try:
+                try:
+                    items = os.listdir(root)
+                    print(f"锁住期间列目录: 成功 {len(items)} 项")
+                except OSError as ex:
+                    print(f"锁住期间列目录: 失败 {ex}")
+                test_write = os.path.join(root, "flydisk_lock_hold_test.bin")
+                try:
+                    with open(test_write, "wb") as f:
+                        f.write(b"x")
+                    print("锁住期间写文件: 成功")
+                    try:
+                        os.remove(test_write)
+                    except OSError:
+                        pass
+                except OSError as ex:
+                    print(f"锁住期间写文件: 失败 {ex}")
+                try:
+                    with open(probe_file, "rb") as f:
+                        f.read(1)
+                    print("锁住期间读探测文件: 成功")
+                except OSError as ex:
+                    print(f"锁住期间读探测文件: 失败 {ex}")
+                time.sleep(args.hold_lock)
+            finally:
+                unlock_volume(handle)
+                close(handle)
+            time.sleep(0.5)
+            poke_volume(letter)
+            try:
+                restored = os.listdir(root)
+                print(f"解锁后列目录: 成功 {len(restored)} 项")
+            except OSError as ex:
+                print(f"解锁后列目录: 失败 {ex}")
+            print(f"解锁后探测文件仍存在: {os.path.exists(probe_file)}")
+            return 0
 
         print("\n== 基线 ==")
         if not attempt_lock(letter, retries, "无任何句柄（基线）"):
