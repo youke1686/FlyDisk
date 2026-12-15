@@ -141,6 +141,22 @@ namespace FlyDisk
         }
 
         /// <summary>
+        /// W8.2-1 T6 强警告对话框：深红/浅红危险配色，仍然不设默认按钮、最右固定“先终止/什么都不做”，
+        /// 关闭/Esc 同义。调用方必须按后果顺序传入选项，最后一项是保守/终止项。
+        /// </summary>
+        public static int ChooseDanger(IWin32Window? owner, string title, string body, params string[] choices)
+        {
+            if (choices.Length < 2)
+                throw new ArgumentException("强警告框至少需要两个选项（最后一项是\"什么都不做\"）。", nameof(choices));
+
+            using var form = new ChoiceForm(title, body, choices, danger: true);
+            form.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
+            if (owner != null) form.ShowDialog(owner);
+            else form.ShowDialog();
+            return form.ChosenIndex;
+        }
+
+        /// <summary>
         /// 自绘的分支框。正文用只读文本框（可选中复制，长原因不会撑爆窗口），
         /// 按钮从右往左排：最右是"什么都不做"。
         /// </summary>
@@ -153,7 +169,7 @@ namespace FlyDisk
             private readonly AntdUI.Input _body = new();
             private AntdUI.Button? _cancelButton;
 
-            public ChoiceForm(string title, string body, string[] choices)
+            public ChoiceForm(string title, string body, string[] choices, bool danger = false)
             {
                 ChosenIndex = choices.Length - 1;
 
@@ -221,6 +237,16 @@ namespace FlyDisk
                 CancelButton = _cancelButton;
                 UIThemeHelper.ApplyDpiScale(this);
                 UIThemeHelper.Apply(this);
+                if (danger)
+                {
+                    ThemePalette palette = ThemeManager.Palette;
+                    BackColor = palette.DangerBackground;
+                    _header.BackColor = palette.DangerBackground;
+                    _header.ForeColor = palette.DangerForeground;
+                    _body.BackColor = palette.DangerBackground;
+                    _body.ForeColor = palette.DangerForeground;
+                    _body.Tag = "ui:danger";
+                }
             }
 
             protected override void OnShown(EventArgs e)

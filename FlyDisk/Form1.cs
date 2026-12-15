@@ -183,6 +183,7 @@ namespace FlyDisk
             _config = ConfigService.Load();
             _state = StateService.Load();
             StateService.ApplySnapshots(_config, _state);
+            JournalLocator.PopulateRuntimeVolumes(_config, _state);
 
             // ===== 左侧导航（需求 1）：点左侧项 ⇒ 右侧内容区切页；不再有顶部菜单、不再有下拉二级菜单 =====
             btnNavHome.Click += (s, e) => ShowPage(MainPage.Home);
@@ -679,6 +680,7 @@ namespace FlyDisk
             if (ConfigService.Save(_config, out string error))
             {
                 StateService.CaptureSnapshots(_config, _state);
+                JournalLocator.PopulateRuntimeVolumes(_config, _state);
                 StateService.Save(_state, out _);
                 Log(Locale.T("main.log.configSaved", ServiceConstants.ConfigFilePath));
             }
@@ -1831,6 +1833,14 @@ namespace FlyDisk
                     // 按"不可恢复"整体终止，而不是让异常冒到 ThreadException。
                     session = CreateSession(disk, index);
 
+                    // W8.2-1：写回日志预检（与 L2 预检同层，任何盘脱机之前）：非空日志一律 T6 强警告，
+                    // 选择写入 session.Config.JournalDirective，引擎启动链再复核执行。
+                    if (!JournalUi.PrepareBeforeStart(this, session.Config, disk, Log))
+                    {
+                        Log(Locale.T("main.log.startCancelledAtJournal", DiskText.Full(disk)));
+                        return StartFailKind.Cancelled;
+                    }
+
                     // L2 预检只在第一轮做；重试时不再问用户（他刚才已经对 L2 拍过板）
                     bool allowOnlineLedger = false;
                     if (runL2Preflight && !RunL2Preflight(session.Config, disk, out allowOnlineLedger))
@@ -1839,11 +1849,44 @@ namespace FlyDisk
                         return StartFailKind.Cancelled;
                     }
 
-                    (bool ok, string failure) = await StartTargetCore(session.Engine, disk, allowOnlineLedger);
+                    bool ok = false;
+                    string failure = string.Empty;
+                    while (true)
+                    {
+                        try
+                        {
+                            (bool startOk, string startFailure) =
+                                await StartTargetCore(session.Engine, disk, allowOnlineLedger);
+                            ok = startOk;
+                            failure = startFailure;
+                            break;
+                        }
+                        catch (JournalReplayException replayFailure)
+                        {
+                            // W8.2-1 重放失败三选：再试 / 忽略（二次确认）/ 先终止
+                            Log(Locale.T("main.log.journalReplayFailedDetail", DiskText.Full(disk),
+                                replayFailure.Result.FailedFirstBlock, replayFailure.Result.FailedLastBlock,
+                                replayFailure.Result.Error));
+                            if (!JournalUi.HandleReplayFailure(this, session.Config, disk, replayFailure, Log))
+                            {
+                                Log(Locale.T("main.log.startCancelledAtJournal", DiskText.Full(disk)));
+                                return StartFailKind.Cancelled;
+                            }
+                        }
+                    }
                     if (!ok)
                     {
                         failures.Add(Locale.T("main.log.startAttemptFailed", DiskText.Full(disk), failure));
                         return StartFailKind.Other;
+                    }
+                    if (session.Engine.JournalReplayedBlocks > 0)
+                    {
+                        Log(Locale.T("main.log.journalReplayed", session.Engine.JournalReplayedBlocks,
+                            session.Engine.JournalReplayElapsedMs));
+                    }
+                    if (session.Engine.JournalIgnoredBlocks > 0)
+                    {
+                        Log(Locale.T("main.log.journalIgnored", session.Engine.JournalIgnoredBlocks));
                     }
                 }
                 catch (IscsiCloneCheckException ex)
@@ -2004,6 +2047,7 @@ namespace FlyDisk
                 LogService.DebugFile($"保存配置失败（下次启动会重试）：{configError}");
 
             StateService.CaptureSnapshots(_config, _state);
+            JournalLocator.PopulateRuntimeVolumes(_config, _state);
             if (!StateService.Save(_state, out string stateError))
                 LogService.DebugFile($"保存本机状态失败（下次启动会重试）：{stateError}");
         }
@@ -2041,6 +2085,9 @@ namespace FlyDisk
 
             CachePolicy policy = CachePolicy.For(modeEntry, config);
             config.RuntimePolicy = policy;
+            config.JournalDirective = JournalDirective.None;
+            config.RuntimeJournalVolumes = JournalLocator.CandidateVolumes(_config);
+            config.RuntimeJournalCacheDirectories = new List<string>(_config.RuntimeJournalCacheDirectories);
             LogService.DebugFile(
                 $"双模式解析：磁盘 {disk.DiskNumber}（{disk.Model}）identity=[{modeIdentity}] " +
                 $"条目={(modeEntry == null ? "无" : "有")} Mode={policy.Mode} Write={policy.Write} " +
@@ -2571,9 +2618,20 @@ namespace FlyDisk
                     {
                         // 只试一次（停止路径的重试只留给 iSCSI 登出）；失败只落主界面日志。
                         int diskNumber = session.Disk.DiskNumber;
+                        // W8.2-1：带非空写回日志的盘重新联机默认拒绝；强警告 + 二次确认后才允许逃生。
+                        if (!JournalUi.ConfirmReonline(this, session.Config, session.Disk, out int journalBlocks))
+                        {
+                            anyLeftOffline = true;
+                            if (journalBlocks > 0)
+                            {
+                                Log(Locale.T("main.log.reonlineJournalBlocked",
+                                    DiskText.Short(diskNumber), journalBlocks));
+                            }
+                            continue;
+                        }
                         string onlineError = string.Empty;
                         bool online = await Task.Run(() =>
-                            session.Engine.TryReonlineDisk(diskNumber, out onlineError));
+                            session.Engine.TryReonlineDisk(diskNumber, allowNonEmptyJournal: true, out onlineError));
                         if (online)
                         {
                             Log(Locale.T(usesL2

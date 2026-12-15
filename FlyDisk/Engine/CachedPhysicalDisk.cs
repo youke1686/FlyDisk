@@ -100,6 +100,8 @@ namespace FlyDisk.Engine
         private volatile bool _flushStop;
         private readonly WriteBackJournal? _journal;
         private readonly bool _journalReplayed;
+        private readonly int _journalReplayedBlocks;
+        private readonly bool _journalDirty;
         private volatile bool _journalFaulted;
         private long _writeBackFlushes;
         private long _writeBackReads;
@@ -141,7 +143,8 @@ namespace FlyDisk.Engine
         /// 调用方必须已经按 <see cref="IBlockSource.MaxConcurrentIo"/> 夹过（缓存层不再替它判断）。
         /// </param>
         public CachedPhysicalDisk(IBlockSource raw, CacheService cache, int blockSize, CachePolicy policy,
-            string? journalPath = null, int parallelSourceIo = 0)
+            string? journalPath = null, int parallelSourceIo = 0, long journalIdentityHash = 0,
+            int journalReplayedBlocks = 0, bool journalDirty = false)
         {
             if (blockSize <= 0) throw new ArgumentOutOfRangeException(nameof(blockSize));
 
@@ -152,6 +155,9 @@ namespace FlyDisk.Engine
             BlockSize = blockSize;
             _readAround = policy.ReadAround;
             _readAroundBlocks = Math.Max(0, policy.ReadAroundBlocks);
+            _journalReplayedBlocks = journalReplayedBlocks;
+            _journalReplayed = journalReplayedBlocks > 0;
+            _journalDirty = journalDirty;
             // 块可以大到 1 MiB：合并上限至少装得下一块，否则这类配置会退化成"永远不合并"
             MaxMergedBlocks = Math.Max(1, MaxMergedReadBytes / BlockSize);
             _scratch = new byte[blockSize];
@@ -166,27 +172,15 @@ namespace FlyDisk.Engine
                     CachePolicy.MinDeferredWindowMs, CachePolicy.MaxDeferredWindowMs);
                 _flushSignal = new ManualResetEventSlim(false);
 
-                // W6-3：有日志路径就先重放上次崩溃留下的写，再让 target 开始服务。
-                // 重放写源盘并作废对应 L1/L2 副本；本会话停止时强制脏账本（下次启动要求校验）。
+                // W8.2-1：**重放已移出构造器**，由 TargetService 的显式启动链在 L1/L2 初始化之前完成
+                // （见 JournalStartup.Prepare）。这里只在 JournalEnabled 时打开追加流；安全模式不打开。
+                // 重放块数由启动链传入，停止时据此强制脏账本。
                 if (!string.IsNullOrEmpty(journalPath))
                 {
-                    WriteBackJournal journal = new WriteBackJournal(journalPath, blockSize, raw.SizeBytes);
-                    int replayed;
-                    try
-                    {
-                        replayed = journal.Replay(raw,
-                            (firstBlock, blockCount) => cache.InvalidateRange(firstBlock, blockCount));
-                    }
-                    catch
-                    {
-                        journal.Dispose();
-                        throw;
-                    }
-
-                    _journal = journal;
-                    _journalReplayed = replayed > 0;
-                    LogService.DebugFile($"掉电保护：已启用（{journal.FilePath}）" +
-                        (_journalReplayed ? $"，已重放 {replayed} 块" : ""));
+                    _journal = new WriteBackJournal(journalPath, blockSize, raw.SizeBytes,
+                        journalIdentityHash, raw.BytesPerSector);
+                    LogService.DebugFile($"掉电保护：已启用（{_journal.FilePath}）" +
+                        (_journalReplayed ? $"，本次已重放 {journalReplayedBlocks} 块" : ""));
                 }
 
                 _flusher = new Thread(FlushLoop)
@@ -665,6 +659,12 @@ namespace FlyDisk.Engine
 
         /// <summary>启动时是否从写回日志重放过数据（重放过 ⇒ 停止时强制脏账本）。</summary>
         public bool JournalReplayed => _journalReplayed;
+
+        /// <summary>本次启动从写回日志重放成功的块数（W8.2-1 暴露，主界面日志使用）。</summary>
+        public int JournalReplayedBlocks => _journalReplayedBlocks;
+
+        /// <summary>本次启动是否因日志重放/忽略而要求停止时强制脏账本。</summary>
+        public bool JournalNeedsDirtyLedger => _journalReplayed || _journalDirty;
 
         /// <summary>尚未落盘的脏块数（UI 快照用；与写回线程并发读安全）。</summary>
         public int PendingWriteBlocks => _writeBack?.Count ?? 0;

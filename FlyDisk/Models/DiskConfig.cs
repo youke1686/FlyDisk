@@ -19,6 +19,19 @@ using FlyDisk.Theming;
 
 namespace FlyDisk.Models
 {
+    /// <summary>写回日志的处理指令（启动前预检由用户选择；W8.2-1 fail-closed）。</summary>
+    public enum JournalDirective
+    {
+        /// <summary>未选择：若存在非空日志，引擎拒绝启动。</summary>
+        None = 0,
+        /// <summary>重放日志到源盘。</summary>
+        Replay = 1,
+        /// <summary>忽略并删除日志（界面必须完成二次强确认）。</summary>
+        Ignore = 2,
+        /// <summary>先终止本次启动，不动日志。</summary>
+        Abort = 3,
+    }
+
     /// <summary>
     /// 一块盘的 L2 配置（阶段 3 起）：每块盘自己的 L2 卷与容量上限。
     /// 同一条目且 <see cref="Enabled"/> = 这块盘参与 L2；停用只表示"本次不用 L2"，缓存文件保留。
@@ -127,6 +140,28 @@ namespace FlyDisk.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public CachePolicy? RuntimePolicy { get; set; }
+
+        /// <summary>
+        /// **运行期**：启动预检里用户对非空写回日志作出的选择（W8.2-1）。
+        /// 默认 <see cref="JournalDirective.None"/>；引擎发现非空日志而这里没有明确选择时
+        /// **fail-closed 拒绝启动**，绝不静默重放。不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public JournalDirective JournalDirective { get; set; } = JournalDirective.None;
+
+        /// <summary>
+        /// **运行期**：定位残留 <c>wb.journal</c> 的候选卷（来自 L2Disks[].CacheVolume 与
+        /// AppState.L2DiskSnapshots[].CacheVolume 去重）。不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public List<string> RuntimeJournalVolumes { get; set; } = new();
+
+        /// <summary>
+        /// **运行期**：额外的候选缓存目录（每个目录下直接找 wb.journal）。生产路径由卷 + 身份散列拼出目录；
+        /// 该字段用于测试与显式目录定位，不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public List<string> RuntimeJournalCacheDirectories { get; set; } = new();
 
         // ===== 界面 =====
 

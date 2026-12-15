@@ -53,6 +53,10 @@ namespace FlyDisk.Theming
         public Color WarningText { get; init; }
         /// <summary>错误文字（选盘窗口里"会阻止启动"的硬拦原因，行首带 ❌）</summary>
         public Color DangerText { get; init; }
+        /// <summary>T6 强警告背景（W8.2-1 写回日志）：浅色浅红底 / 深色深红底</summary>
+        public Color DangerBackground { get; init; }
+        /// <summary>T6 强警告文字：浅色黑字 / 深色白字</summary>
+        public Color DangerForeground { get; init; }
 
         // ===== 按钮与选择 =====
         public Color ControlBg { get; init; }
@@ -122,6 +126,8 @@ namespace FlyDisk.Theming
             TextDisabled = Color.FromArgb(0xA8, 0xAE, 0xB8),
             WarningText = Color.FromArgb(0xB4, 0x53, 0x09),
             DangerText = Color.FromArgb(0xD9, 0x2D, 0x20),
+            DangerBackground = Color.FromArgb(0xFD, 0xEC, 0xEC),
+            DangerForeground = Color.FromArgb(0x1F, 0x1F, 0x1F),
 
             ControlBg = Color.White,
             ControlHover = Color.FromArgb(0xF2, 0xF4, 0xF8),
@@ -170,6 +176,8 @@ namespace FlyDisk.Theming
             TextDisabled = Color.FromArgb(0x6A, 0x70, 0x7A),
             WarningText = Color.FromArgb(0xE0, 0xA0, 0x50),
             DangerText = Color.FromArgb(0xF0, 0x6B, 0x6B),
+            DangerBackground = Color.FromArgb(0x4A, 0x0F, 0x0F),
+            DangerForeground = Color.FromArgb(0xFF, 0xFF, 0xFF),
 
             ControlBg = Color.FromArgb(0x26, 0x26, 0x2D),
             ControlHover = Color.FromArgb(0x30, 0x30, 0x38),

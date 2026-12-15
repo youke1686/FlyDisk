@@ -406,7 +406,17 @@ namespace FlyDisk
             {
                 try
                 {
-                    bool online = CurrentEngine().TryReonlineDisk(disk.DiskNumber, out string error);
+                    // W8.2-1：带非空写回日志的盘默认拒绝联机；强警告 + 二次确认后才给逃生口。
+                    if (!JournalUi.ConfirmReonline(this, _config, disk, out int journalBlocks))
+                    {
+                        failed++;
+                        string blocked = Locale.T("reonline.journalBlocked", disk.DiskNumber, journalBlocks);
+                        lines.Add(blocked);
+                        _log(blocked);
+                        continue;
+                    }
+                    bool online = CurrentEngine().TryReonlineDisk(disk.DiskNumber, allowNonEmptyJournal: true,
+                        out string error);
                     if (online)
                     {
                         ok++;

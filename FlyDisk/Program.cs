@@ -130,6 +130,7 @@ namespace FlyDisk
             DiskConfig config = ConfigService.Load();
             AppState state = StateService.Load();
             StateService.ApplySnapshots(config, state);
+            JournalLocator.PopulateRuntimeVolumes(config, state);
             if (ConfigService.LastResetReason.Length > 0)
             {
                 LogService.DebugFile($"config.json 已出厂重置：{ConfigService.LastResetReason}（旧文件保留为 config.json.old）");

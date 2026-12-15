@@ -50,7 +50,10 @@ namespace FlyDisk
         }
 
         /// <summary>
-        /// **清空一份缓存**（删掉容器与索引，再删掉整个目录）。
+        /// **清空一份缓存**（只删容器与索引；目录里若还有 <c>wb.journal</c> 则保留，目录也保留）。
+        ///
+        /// W8.2-1：写回日志是“已向 Windows 回过成功”的写，**任何缓存管理动作都不得删除或修改它**；
+        /// 它只能由重放成功自截断，或用户在 T6 强警告里二次确认「忽略这些写」后由日志处理流程删除。
         ///
         /// 安全闸：**复用引擎与校验器共同持有的那把单实例锁**（两者都以 <c>FileShare.None</c> 打开它）。
         /// 能拿到锁 = 没人在用（没在加速、没在跑校验、没有别的实例），此时删才安全；
@@ -64,12 +67,10 @@ namespace FlyDisk
             {
                 using (new FileStream(cache.LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
-                    // 闸已拿下：此刻没人在用，可以安全删
+                    // 闸已拿下：此刻没人在用，可以安全删缓存内容
                     if (File.Exists(cache.ContainerPath)) File.Delete(cache.ContainerPath);
                     if (File.Exists(cache.IndexPath)) File.Delete(cache.IndexPath);
-                    // W6-3：写回日志也属于这份缓存；留着它会在下次启动把旧写重放到源盘。
-                    string journal = Path.Combine(cache.Directory, WriteBackJournal.FileName);
-                    if (File.Exists(journal)) File.Delete(journal);
+                    // W8.2-1：**绝不删除/修改 wb.journal**（它不属于“可清空的缓存内容”）。
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -83,7 +84,7 @@ namespace FlyDisk
                 return false;
             }
 
-            // 数据文件已删；顺手把只剩锁文件的目录也清掉。
+            // 数据文件已删；顺手把只剩锁文件的目录也清掉（若 wb.journal 还在，目录非空自然保留）。
             // **只能非递归删**：旧布局根目录（`<卷根>\FlyDisk.Cache`）下面可能还放着其它盘的子目录，
             // 递归删会把别人的缓存一起端掉；非递归删在"目录非空"时自然失败，正合我们的要求。
             try
@@ -93,7 +94,9 @@ namespace FlyDisk
             }
             catch (Exception ex) { LogService.DebugFile($"管理 L2：删除空目录 {cache.Directory} 失败（无害）：{ex.Message}"); }
 
-            LogService.DebugFile($"管理 L2：已清空 L2 缓存目录 {cache.Directory}");
+            LogService.DebugFile($"管理 L2：已清空 L2 缓存内容（容器/索引）{cache.Directory}" +
+                                 (File.Exists(Path.Combine(cache.Directory, WriteBackJournal.FileName))
+                                     ? "；wb.journal 已按 W8.2-1 保留" : ""));
             return true;
         }
 

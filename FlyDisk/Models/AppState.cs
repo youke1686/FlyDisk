@@ -32,6 +32,12 @@ namespace FlyDisk.Models
         /// <summary>逻辑扇区大小快照（0 = 尚未记录）</summary>
         public int BytesPerSector { get; set; }
 
+        /// <summary>
+        /// 上次登记该盘的 L2 缓存卷（如 "D:"）。条目被删除后仍能用于定位残留的
+        /// <c>wb.journal</c>（W8.2-1 日志定位器，见 <c>JournalLocator</c>）。
+        /// </summary>
+        public string CacheVolume { get; set; } = string.Empty;
+
         public L2DiskSnapshot Clone() => (L2DiskSnapshot)MemberwiseClone();
     }
 

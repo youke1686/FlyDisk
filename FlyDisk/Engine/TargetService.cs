@@ -130,8 +130,20 @@ namespace FlyDisk.Engine
         private readonly object _lifecycleLock = new();
         private int _cleanupPending;
 
-        /// <summary>写回日志在启动时可能已经改了源盘（重放中途失败）；停止时必须按脏账本落盘。</summary>
-        private bool _journalReplayFailed;
+        /// <summary>写回日志重放/忽略或重放中途失败：停止时必须按脏账本落盘。</summary>
+        private bool _journalDirtyLedgerRequired;
+        private int _journalReplayedBlocks;
+        private int _journalIgnoredBlocks;
+        private long _journalReplayElapsedMs;
+
+        /// <summary>本次启动从写回日志重放成功的块数（W8.2-1）。</summary>
+        public int JournalReplayedBlocks => _journalReplayedBlocks;
+
+        /// <summary>本次启动按用户二次确认忽略的写回日志块数（W8.2-1）。</summary>
+        public int JournalIgnoredBlocks => _journalIgnoredBlocks;
+
+        /// <summary>本次启动重放写回日志的耗时（毫秒，W8.2-1）。</summary>
+        public long JournalReplayElapsedMs => _journalReplayElapsedMs;
 
         /// <summary>
         /// 关闭命令入口后，判定"是否还有在途命令"的等待上限（毫秒）。
@@ -292,7 +304,7 @@ namespace FlyDisk.Engine
         /// W6-3：掉电保护开启时，日志放在该盘 L2 缓存目录（<卷根>\FlyDisk.Cache\<身份散列>\wb.journal）。
         /// 没有 L2 卷就**不静默降级**：直接拒绝启动，让用户去「L2 管理」配置或取消掉电保护。
         /// </summary>
-        private string? ResolveJournalPath(BlockSourceInfo info, CachePolicy policy)
+        private string? ResolveJournalPath(BlockSourceInfo info, CachePolicy policy, long identityHash)
         {
             if (!policy.JournalEnabled) return null;
 
@@ -302,7 +314,7 @@ namespace FlyDisk.Engine
                 throw new IOException(Locale.T("engine.journal.noVolume"));
             }
 
-            long identity = entry.OwnerHash != 0 ? entry.OwnerHash : SsdCacheService.ComputeIdentity(info);
+            long identity = entry.OwnerHash != 0 ? entry.OwnerHash : identityHash;
             string directory = SsdCacheService.GetDiskCacheDirectory(entry.CacheVolume, identity);
             try
             {
@@ -314,6 +326,30 @@ namespace FlyDisk.Engine
             }
 
             return Path.Combine(directory, WriteBackJournal.FileName);
+        }
+
+        /// <summary>
+        /// W8.2-1：系统中是否有另一块同身份盘当前在线（会让写回日志重放不可证明）。
+        /// 枚举失败按“无法证明”处理（返回 false，T6 仍会因 noProof 强警告）。
+        /// </summary>
+        private bool IsSameIdentityDiskOnline(BlockSourceInfo info)
+        {
+            try
+            {
+                long identity = SsdCacheService.ComputeIdentity(info);
+                int selfDisk = _device?.DiskNumber ?? -1;
+                foreach (PhysicalDiskInfo disk in PhysicalDiskHandle.Enumerate())
+                {
+                    if (!disk.IsOnline || disk.DiskNumber == selfDisk) continue;
+                    BlockSourceInfo other = BlockSourceInfo.FromDisk(disk, false);
+                    if (SsdCacheService.ComputeIdentity(other) == identity) return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"写回日志预检：枚举同身份在线盘失败（按未证明处理）：{ex.Message}");
+            }
+            return false;
         }
 
         /// <summary>还在"停服收尾"里就不许启动（见 <see cref="IsStopping"/>）</summary>
@@ -385,7 +421,10 @@ namespace FlyDisk.Engine
         private EngineResult RunWithSource(IBlockSource source, BlockSourceInfo info)
         {
             _sourceInfo = info;
-            _journalReplayFailed = false;
+            _journalDirtyLedgerRequired = false;
+            _journalReplayedBlocks = 0;
+            _journalIgnoredBlocks = 0;
+            _journalReplayElapsedMs = 0;
 
             BlockGeometry geometry = _geometry ?? BlockGeometry.Minimal(info.BytesPerSector, info.SizeBytes);
             _geometry = geometry;
@@ -393,8 +432,30 @@ namespace FlyDisk.Engine
             // 策略由 Form1.BuildSessionConfig 按盘解析一次；TargetService 只消费，不再解释模式字符串。
             // 直接构造 TargetService 的路径（测试）没有 RuntimePolicy 时回落到安全模式。
             CachePolicy policy = _config.RuntimePolicy ?? CachePolicy.For(null, _config);
-            _cache = new CacheService(_config, info, geometry, policy);
-            string? journalPath = ResolveJournalPath(info, policy);
+            long identityHash = SsdCacheService.ComputeIdentity(info);
+
+            // W8.2-1：写回日志是启动链的显式步骤（脱机独占打开之后、L1/L2 初始化之前）；
+            // **不依赖本次是否启用 L2 / 是否极速 / 本次盘是否脱机**。无用户明确选择时 fail-closed。
+            List<BlockRange> replayRanges;
+            try
+            {
+                JournalStartupResult journalStartup = JournalStartup.Prepare(
+                    _config, source, info, geometry, _diskIdentity, IsSameIdentityDiskOnline(info));
+                replayRanges = journalStartup.InvalidationRanges;
+                _journalReplayedBlocks = journalStartup.ReplayedBlocks;
+                _journalIgnoredBlocks = journalStartup.IgnoredBlocks;
+                _journalReplayElapsedMs = journalStartup.ReplayElapsedMs;
+                if (journalStartup.DirtyLedgerRequired) _journalDirtyLedgerRequired = true;
+            }
+            catch
+            {
+                // 重放可能已经写了一部分源盘（或刚写前失败）；交由调用方清理并按脏账本处理。
+                _journalDirtyLedgerRequired = true;
+                throw;
+            }
+
+            _cache = new CacheService(_config, info, geometry, policy, replayRanges);
+            string? journalPath = ResolveJournalPath(info, policy, identityHash);
 
             // W8.1：读路径拆不拆、源盘能并发几个，一次算清交给 LUN 后端。
             // 0 = 不拆（走 W7 的整条持锁串行读）；块源自己声明能并发几个是硬上限（远程 / 同步句柄都是 1）。
@@ -409,12 +470,12 @@ namespace FlyDisk.Engine
             try
             {
                 _disk = new CachedPhysicalDisk(source, _cache, geometry.BlockSize, policy, journalPath,
-                    parallelSourceIo);
+                    parallelSourceIo, identityHash, _journalReplayedBlocks, _journalDirtyLedgerRequired);
             }
             catch
             {
-                // 日志重放可能已经写了一部分源盘（源写失败 / 缓存作废失败）：停止时按脏账本。
-                if (journalPath != null) _journalReplayFailed = true;
+                // 日志重放/忽略已经影响源盘或缓存：停止时按脏账本。
+                if (journalPath != null || _journalDirtyLedgerRequired) _journalDirtyLedgerRequired = true;
                 throw;
             }
             // 候选必须在 target 接受命令之前收集：SsdCacheService 直接读槽数组，不是线程安全的。
@@ -885,10 +946,19 @@ namespace FlyDisk.Engine
         /// <returns>成功 <c>true</c>；失败 <c>false</c> 且 <paramref name="error"/> 给出可读原因（不抛，供界面直接展示）</returns>
         public bool TryReonlineDisk(int diskNumber, out string error)
         {
-            lock (_lifecycleLock) return TryReonlineDiskCore(diskNumber, out error);
+            return TryReonlineDisk(diskNumber, allowNonEmptyJournal: false, out error);
         }
 
-        private bool TryReonlineDiskCore(int diskNumber, out string error)
+        /// <summary>
+        /// W8.2-1：重新联机的完整版本。<paramref name="allowNonEmptyJournal"/> 只能由界面在
+        /// T6 强警告 + 二次确认逃生口之后传 true；默认 false（有非空日志即拒绝联机）。
+        /// </summary>
+        public bool TryReonlineDisk(int diskNumber, bool allowNonEmptyJournal, out string error)
+        {
+            lock (_lifecycleLock) return TryReonlineDiskCore(diskNumber, allowNonEmptyJournal, out error);
+        }
+
+        private bool TryReonlineDiskCore(int diskNumber, bool allowNonEmptyJournal, out string error)
         {
             if (IsStopping)
             {
@@ -915,6 +985,31 @@ namespace FlyDisk.Engine
             if (diskNumber < 0)
             {
                 error = Locale.T("engine.reonline.noDisk");
+                return false;
+            }
+
+            // W8.2-1：带非空写回日志的盘默认拒绝重新联机（联机后系统可能覆盖尚未重放的已确认写）。
+            try
+            {
+                PhysicalDiskInfo info = PhysicalDiskHandle.Probe(diskNumber);
+                BlockSourceInfo sourceInfo = BlockSourceInfo.FromDisk(info, false);
+                string identity = PhysicalDiskHandle.DescribeIdentity(info);
+                if (!JournalLocator.CheckReonlineAllowed(_config, sourceInfo, identity,
+                        allowNonEmptyJournal, out int pendingBlocks))
+                {
+                    error = Locale.T("engine.reonline.journalPending", diskNumber, pendingBlocks);
+                    LogService.DebugFile($"重新联机被拒绝：磁盘 {diskNumber} 仍有 {pendingBlocks} 块写回日志待处理");
+                    return false;
+                }
+                if (pendingBlocks > 0)
+                {
+                    LogService.DebugFile(
+                        $"重新联机：用户完成强警告/二次确认后，放弃 {pendingBlocks} 块写回日志并继续联机磁盘 {diskNumber}");
+                }
+            }
+            catch (Exception ex)
+            {
+                error = Locale.T("engine.reonline.journalCheckFailed", diskNumber, ex.Message);
                 return false;
             }
 
@@ -1003,7 +1098,7 @@ namespace FlyDisk.Engine
             //    必须按脏账本落盘，下次启动强制校验；绝不能把“源盘可能已被别人写过”的缓存标成干净。
             bool idle = disk == null || disk.WaitForIdle(StopIdleProbeMs);
             bool sourceFaulted = disk?.WritesBlocked == true;
-            bool journalReplayed = disk?.JournalReplayed == true || _journalReplayFailed;
+            bool journalReplayed = disk?.JournalNeedsDirtyLedger == true || _journalDirtyLedgerRequired;
             LedgerCommit commit = CloneVolumeStopGate.DecideStoppedLedger(
                 forceDirtyLedger, cache != null, idle, sourceFaulted, journalReplayed);
             LastLedgerCommit = commit;
