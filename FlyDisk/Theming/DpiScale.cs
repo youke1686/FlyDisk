@@ -17,6 +17,7 @@
 
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace FlyDisk.Theming
@@ -51,6 +52,19 @@ namespace FlyDisk.Theming
 
         private static float ReadStartupDpi()
         {
+            // Windows 10 1607+：优先桌面窗口的 DPI（与 WinForms 字体缩放口径一致）；
+            // 在部分远程/虚拟化会话里 GetDpiForSystem/Graphics 会报 96，而桌面窗口返回真实缩放。
+            try
+            {
+                uint windowDpi = DpiNative.GetDpiForWindow(DpiNative.GetDesktopWindow());
+                if (windowDpi > 0) return windowDpi;
+                uint systemDpi = DpiNative.GetDpiForSystem();
+                if (systemDpi > 0) return systemDpi;
+            }
+            catch
+            {
+                // 接口不可用：退回 Graphics 探测
+            }
             try
             {
                 using Graphics g = Graphics.FromHwnd(IntPtr.Zero);
@@ -119,4 +133,16 @@ namespace FlyDisk.Theming
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height;
         }
     }
+
+    #region Win32 API
+    internal static partial class DpiNative
+    {
+        [DllImport("user32.dll")]
+        internal static extern uint GetDpiForSystem();
+        [DllImport("user32.dll")]
+        internal static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        internal static extern IntPtr GetDesktopWindow();
+    }
+    #endregion
 }
