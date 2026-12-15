@@ -569,8 +569,8 @@
 <p>系统默认行为：直接从源盘读取（会有少量内存缓存，但通常可以忽略）</p>
 <p>我们的行为：优先从 L1 L2 中读取数据，若 L1 L2 中均没有对应数据，才回到源盘读取数据，并同时直接存放到 L1 中，按需存放到 L2 中以便下次读取到相同数据时的加速</p>
 <p>L2 缓存是按需增长的：只有真正读到的数据才会写进 L2，容器也随写入逐步扩大，不会预先占满你设定的预算。</p>
-<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、或读不到计数</strong>则弹窗让你选择校验 / 清空 / 中止。<strong>可移动设备</strong>（USB、1394、SD、读卡器）在计数可读且未变化时<strong>不再每次强制校验</strong>；只有读不到计数时才回退到原来的保守口径。</div>
-<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数，可移动 / 热插拔设备仍会在每次启动时要求你确认。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
+<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数可读、可靠且没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、读不到计数、没有可用基线或计数未被证明可靠</strong>则一律视为不可信（内建盘 / 桥接盘 / 可移动盘同一口径，不再自动放行），在强警告框里让你选择校验 / 清空 / 中止。可移动设备在计数可读且未变化时不再每次强制校验；<strong>没有基线的桥接盘 / 读不到计数的盘每次启动都要校验</strong>。</div>
+<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数或没有基线，不论内建、可移动还是热插拔，都会在每次启动时按不可信处理并要求校验 / 清空 / 中止。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
 
 <h2 id="mainui-zh">主界面说明</h2>
 
@@ -755,8 +755,8 @@
 <p>拿不准时：在「不匹配」弹窗选「否」中止启动，再到菜单「校验 L2」逐块比对、修复后再启动，是最稳的一步。</p>
 
 <h3 id="l2-bypass-zh">读不到 SMART 计数时：允许无视风险启动（隐藏选项）</h3>
-<p>如果某块可移动 / 热插拔盘每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
-<p>首次生效时程序会弹出一个风险确认框；确认后，不可信提示里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“上次没有正常关服”</strong>。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
+<p>如果某块盘（内建 / 桥接 / 可移动 / 热插拔）每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
+<p>首次生效时程序会弹出一个风险确认框；确认后，不可信强警告（深红对话框）里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“损坏 / 旧格式 / 上次没有正常关服”</strong>。每次选择「无视风险启动」都会把盘身份、时间与原因写入 <code>state.json</code> 和诊断日志作为审计记录。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
 <div class="warn"><strong>⚠ 注意：</strong>选「无视风险启动」意味着你接受“这块盘可能在别处被写过、而程序看不出来”的风险；如果缓存已经过期，程序可能返回过期数据。拿不准时不要用它，直接校验或清空。</div>
 
 <h3>启动时提示 L2 容量要放大 / 缩小，或说受缓存盘空间限制？</h3>
@@ -1005,8 +1005,8 @@
 <p>Default system behavior: read straight from the source disk (there is a small amount of memory caching, usually negligible).</p>
 <p>Our behavior: prefer reading from L1 / L2; only when the data is in neither do we fall back to the source disk, and then we store it directly into L1 and, as needed, into L2, so that reading the same data next time is accelerated.</p>
 <p>The L2 cache grows on demand: only data that is actually read is written into it, and the container expands as it is written to — it does not occupy the whole limit up front.</p>
-<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, or counter unreadable</strong> brings up the verify / clear / abort dialog. <strong>Removable devices</strong> (USB, 1394, SD, card readers) are <strong>no longer verified on every start</strong> when the counter is readable and unchanged; only when the counter is unavailable does the old conservative rule apply.</div>
-<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable, removable / hot-pluggable disks still ask you on every start. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
+<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>readable, reliable and unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, counter unreadable, no usable baseline, or counter not proven reliable</strong> is treated as untrusted (same rule for internal / bridge / removable disks, no automatic pass), and a strong warning offers verify / clear / abort. Removable devices are no longer verified on every start when the counter is readable and unchanged; <strong>bridge disks with no baseline / disks with unreadable counters must be verified on every start</strong>.</div>
+<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable or there is no baseline, internal / removable / hot-pluggable disks are all treated as untrusted on every start and require verify / clear / abort. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
 
 <h2 id="mainui-en">Main Window</h2>
 
@@ -1191,8 +1191,8 @@
 <p>If unsure: in the "mismatch" dialog choose No to abort startup, then run "Verify L2" from the menu to compare block by block and repair before starting — that is the safest step.</p>
 
 <h3 id="l2-bypass-en">When the SMART counter is unavailable: allow risky start (hidden option)</h3>
-<p>If a removable / hot-pluggable disk asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
-<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted dialog gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “last shutdown was not clean”</strong>. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
+<p>If a disk (internal / bridge / removable / hot-pluggable) asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
+<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted strong warning (deep-red dialog) gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “corrupt / old format / last shutdown was not clean”</strong>. Every “Start anyway” writes the disk identity, time and reason to <code>state.json</code> and the diagnostic log as an audit record. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
 <div class="warn"><strong>⚠ Note:</strong> “Start anyway” means you accept the risk that the disk may have been written elsewhere without the program being able to see it; if the cache is stale, the program may return stale data. Do not use it when in doubt — verify or clear instead.</div>
 
 <h3>At startup it says the L2 size will grow / shrink, or is limited by free space on the cache disk?</h3>
