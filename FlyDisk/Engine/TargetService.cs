@@ -137,6 +137,12 @@ namespace FlyDisk.Engine
         private readonly object _lifecycleLock = new();
         private int _cleanupPending;
 
+        /// <summary>
+        /// W8.2-4（C-6）：用户点「跳过本轮（强制停止）」时置位；正常停止的安全门在轮次之间/静默
+        /// 等待中检查它并尽快返回，让界面接着走 ForceStop。由界面在每次停止开始前重置。
+        /// </summary>
+        private volatile bool _skipStopRequested;
+
         /// <summary>写回日志重放/忽略或重放中途失败：停止时必须按脏账本落盘。</summary>
         private bool _journalDirtyLedgerRequired;
         private int _journalReplayedBlocks;
@@ -186,8 +192,23 @@ namespace FlyDisk.Engine
         /// <summary>刷写 + 静默窗口最多试几轮（持续写入时约 2 秒内出结论，再久也没意义）</summary>
         private const int StopFlushAttempts = 3;
 
-        /// <summary>关机路径的刷写预算（毫秒）：关机不能久等，尽力而为，刷不完就按脏账本落盘</summary>
-        private const int ShutdownFlushBudgetMs = 2000;
+        /// <summary>
+        /// W8.2-4（B-1）：关机路径刷写预算默认值（毫秒）。由 2 s 放宽到 15 s，给机械盘一次真实
+        /// 脏页积压留余量；可用 <see cref="DiskConfig.ShutdownFlushBudgetMs"/> 配置，夹到 [1 s, 60 s]。
+        /// </summary>
+        internal const int DefaultShutdownFlushBudgetMs = 15000;
+        internal const int MinShutdownFlushBudgetMs = 1000;
+        internal const int MaxShutdownFlushBudgetMs = 60000;
+
+        /// <summary>把配置的关机刷写预算规整到安全范围（0/负数按默认 15 s）</summary>
+        internal static int ClampShutdownFlushBudgetMs(int configuredMs)
+        {
+            int value = configuredMs <= 0 ? DefaultShutdownFlushBudgetMs : configuredMs;
+            return Math.Clamp(value, MinShutdownFlushBudgetMs, MaxShutdownFlushBudgetMs);
+        }
+
+        /// <summary>当前配置生效的关机刷写预算（毫秒）</summary>
+        public int EffectiveShutdownFlushBudgetMs => ClampShutdownFlushBudgetMs(_config.ShutdownFlushBudgetMs);
 
         /// <summary>
         /// 发起端：target 起来之后自动把盘挂回系统视野、停止时自动摘除（见 后续待办.md 待办 3）。
@@ -627,10 +648,17 @@ namespace FlyDisk.Engine
         /// </param>
         /// <returns>成功返回 <see cref="EngineResult.Success"/>；被拒（例如还有别的 iSCSI 连接挂着）
         /// 返回 <see cref="EngineResult.Rejected"/>——**不再用异常表示"拒绝"**，好让调试器不被预期结果打断</returns>
-        public EngineResult Stop(bool verifyVolumes = true, Func<DrainResult, int>? drainPrompt = null)
+        public EngineResult Stop(bool verifyVolumes = true, Func<DrainResult, int>? drainPrompt = null,
+            Action<StopProgress>? onProgress = null)
         {
-            lock (_lifecycleLock) return StopRunningCore(verifyVolumes, drainPrompt);
+            lock (_lifecycleLock) return StopRunningCore(verifyVolumes, drainPrompt, onProgress);
         }
+
+        /// <summary>W8.2-4（C-6）：请求跳过当前正常停止（安全门等待中尽快返回）；界面随后走 ForceStop。</summary>
+        public void RequestSkipStop() => _skipStopRequested = true;
+
+        /// <summary>W8.2-4（C-6）：重置跳过标志（每次停止开始前由界面调用）。</summary>
+        public void ResetSkipStop() => _skipStopRequested = false;
 
         /// <summary>
         /// 摘除自动挂载会话；失败时重试，共 3 次，时间点 <b>0s / 0.5s / 1s</b>。
@@ -644,6 +672,7 @@ namespace FlyDisk.Engine
             const int attempts = 3;
             for (int attempt = 0; attempt < attempts; attempt++)
             {
+                if (_skipStopRequested) return false;
                 if (attempt > 0) Thread.Sleep(500);
                 if (_initiator.Disconnect()) return true;
                 LogService.DebugFile($"停止加速：iSCSI 会话登出失败（第 {attempt + 1}/{attempts} 次）");
@@ -651,9 +680,13 @@ namespace FlyDisk.Engine
             return false;
         }
 
-        private EngineResult StopRunningCore(bool verifyVolumes, Func<DrainResult, int>? drainPrompt = null)
+        private EngineResult StopRunningCore(bool verifyVolumes, Func<DrainResult, int>? drainPrompt = null,
+            Action<StopProgress>? onProgress = null)
         {
             if (!IsRunning) return EngineResult.Success;
+
+            void Report(StopPhase phase, int round = 0, int total = 0) =>
+                onProgress?.Invoke(new StopProgress(phase, round, total));
 
             // 停止前再复核一次源盘属性：把「按停止这一刻源盘到底是什么状态」钉进诊断时间线。
             TraceSourceDiskAttributes();
@@ -665,10 +698,17 @@ namespace FlyDisk.Engine
             //     而 Windows 对克隆盘那份 NTFS 缓存（还没下发的脏页）只有我们主动刷才会写下去；
             //     摘完再判空闲永远来不及——2026-12-07 的「磁盘被意外移除 + $Mft 延迟写入失败」就是这么来的。
             //     这一步失败时**一个字节都没动**：target 还在、会话还在、盘还挂着。
-            if (verifyVolumes && !VerifyCloneVolumesQuiet(out string volumeProblem))
+            if (verifyVolumes)
             {
-                LogService.DebugFile($"停止加速：克隆卷尚未写空或无法确认，拒绝停止（{volumeProblem}）");
-                return EngineResult.RejectStop(StopFailureKind.VolumeBusy, volumeProblem, 0, 0);
+                if (_skipStopRequested)
+                    return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                        Locale.T("stop.fail.skipRequested"), 0, 0);
+                Report(StopPhase.CheckingVolumes, 1, StopFlushAttempts);
+                if (!VerifyCloneVolumesQuiet(out string volumeProblem, onProgress))
+                {
+                    LogService.DebugFile($"停止加速：克隆卷尚未写空或无法确认，拒绝停止（{volumeProblem}）");
+                    return EngineResult.RejectStop(StopFailureKind.VolumeBusy, volumeProblem, 0, 0);
+                }
             }
 
             // ⓪ 先摘掉**本程序自己**自动挂载的那条会话（"停止加速即摘除"）。不摘的话，下面
@@ -676,7 +716,14 @@ namespace FlyDisk.Engine
             //    还挂着这块盘"本身，登出会让设备从设备栈安全移除，盘自然消失。
             //    摘完等 TCP 连接真正从 ESTABLISHED 列表里消失，再判有没有**别的**连接。
             //    登出失败时按 0s / 0.5s / 1s 重试 3 次（登出失败通常是设备暂时还被占用）。
+            Report(StopPhase.LoggingOut);
+            if (_skipStopRequested)
+                return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                    Locale.T("stop.fail.skipRequested"), 0, 0);
             bool logoutOk = DisconnectInitiatorWithRetry();
+            if (_skipStopRequested)
+                return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                    Locale.T("stop.fail.skipRequested"), 0, 0);
             WaitForAutoConnectionGone();
 
             // 拒绝的理由：停止会把盘从**正在使用它的文件系统**脚下抽走（target 下线 + 关句柄 + 盘保持脱机），
@@ -697,12 +744,14 @@ namespace FlyDisk.Engine
 
             // **关闭入口之前**先确认没有在途命令：不空闲就直接判失败。
             // 此刻 Close() 还没调用，盘与缓存都保持原样——"停止失败 = 什么都没动"才成立。
+            Report(StopPhase.WaitingForIdle);
             if (_disk != null && !_disk.WaitForIdle(StopIdleProbeMs))
             {
                 return EngineResult.RejectStop(StopFailureKind.InFlightBusy,
                     Locale.T("stop.fail.inflight"), connections, 0);
             }
 
+            Report(StopPhase.Draining);
             DrainResult? drain = StopCore(restoreDeviceState: false, drainPrompt: drainPrompt);
             return EngineResult.SuccessWithDrain(drain);
         }
@@ -726,7 +775,7 @@ namespace FlyDisk.Engine
         /// </summary>
         /// <param name="problem">被拒时已本地化的原因（界面直接展示）</param>
         /// <returns>true = 可以安全摘盘</returns>
-        private bool VerifyCloneVolumesQuiet(out string problem)
+        private bool VerifyCloneVolumesQuiet(out string problem, Action<StopProgress>? onProgress = null)
         {
             problem = string.Empty;
             LastStopFlushMs = 0;
@@ -741,13 +790,29 @@ namespace FlyDisk.Engine
             long lastDeltaSectors = 0;
             for (int attempt = 1; attempt <= StopFlushAttempts; attempt++)
             {
+                if (_skipStopRequested)
+                {
+                    problem = Locale.T("stop.fail.skipRequested");
+                    return false;
+                }
+                onProgress?.Invoke(new StopProgress(StopPhase.CheckingVolumes, attempt, StopFlushAttempts));
                 bool quiet = true;
                 foreach (int diskNumber in cloneDisks)
                 {
+                    if (_skipStopRequested)
+                    {
+                        problem = Locale.T("stop.fail.skipRequested");
+                        return false;
+                    }
                     if (!TryProbeCloneDisk(diskNumber)) continue;
 
                     CloneVolumeFlushResult flush = CloneVolumeFlush.FlushDisk(diskNumber, StopFlushBudgetMs);
                     LastStopFlushMs += flush.ElapsedMs;
+                    if (_skipStopRequested)
+                    {
+                        problem = Locale.T("stop.fail.skipRequested");
+                        return false;
+                    }
 
                     if (flush.Kind != CloneVolumeFlushKind.Ok && flush.Kind != CloneVolumeFlushKind.NoVolume)
                     {
@@ -759,7 +824,14 @@ namespace FlyDisk.Engine
                     if (flush.Kind == CloneVolumeFlushKind.NoVolume) continue;   // 没有卷 ⇒ 没有缓存可丢
 
                     long before = _disk?.WriteSectorsTotal ?? 0;
-                    Thread.Sleep(StopQuietWindowMs);
+                    // C-6：静默窗口按 50 ms 分片等待，用户点「跳过本轮」时尽快退出，不必等满整窗。
+                    for (int waited = 0; waited < StopQuietWindowMs && !_skipStopRequested; waited += 50)
+                        Thread.Sleep(Math.Min(50, StopQuietWindowMs - waited));
+                    if (_skipStopRequested)
+                    {
+                        problem = Locale.T("stop.fail.skipRequested");
+                        return false;
+                    }
                     long after = _disk?.WriteSectorsTotal ?? 0;
                     long delta = after - before;
                     bool idle = _disk == null || _disk.IsIdle;
@@ -785,6 +857,11 @@ namespace FlyDisk.Engine
                 // 把"刷完又被写脏"的空档从"窗口 + 登出"缩到只有几毫秒。
                 foreach (int diskNumber in cloneDisks)
                 {
+                    if (_skipStopRequested)
+                    {
+                        problem = Locale.T("stop.fail.skipRequested");
+                        return false;
+                    }
                     if (!TryProbeCloneDisk(diskNumber)) continue;
 
                     CloneVolumeFlushResult last = CloneVolumeFlush.FlushDisk(diskNumber, StopFlushBudgetMs);
@@ -837,16 +914,20 @@ namespace FlyDisk.Engine
         {
             try
             {
+                int budgetMs = EffectiveShutdownFlushBudgetMs;
                 bool allFlushed = true;
                 foreach (int diskNumber in _cloneDiskNumbers.ToArray())
                 {
                     if (!TryProbeCloneDisk(diskNumber)) continue;
 
-                    CloneVolumeFlushResult flush = CloneVolumeFlush.FlushDisk(diskNumber, ShutdownFlushBudgetMs);
+                    // B-1：预算放宽到默认 15 s，并等刷写线程真正退出后再返回，
+                    // 避免随后拆 target 时还有线程握着克隆卷句柄。
+                    CloneVolumeFlushResult flush = CloneVolumeFlush.FlushDisk(diskNumber, budgetMs,
+                        waitForThreadExit: true);
                     if (flush.Kind == CloneVolumeFlushKind.Ok || flush.Kind == CloneVolumeFlushKind.NoVolume) continue;
 
                     allFlushed = false;
-                    LogService.DebugFile($"关机停止：克隆盘 {diskNumber} 没能刷空（{flush.Kind}）：{flush.Detail}");
+                    LogService.DebugFile($"关机停止：克隆盘 {diskNumber} 没能刷空（{flush.Kind}，预算 {budgetMs} ms）：{flush.Detail}");
                 }
                 return allFlushed;
             }
@@ -861,7 +942,7 @@ namespace FlyDisk.Engine
         /// **关机 / 重启 / 注销**时的有序收尾（由界面层在 <c>CloseReason.WindowsShutDown</c> 分支调用）。
         ///
         /// 与 <see cref="Stop"/> 的区别有两处：① 这里**不做"有连接就拒绝停止"的守卫**；② 克隆卷只**尽力**刷写
-        /// （<see cref="ShutdownFlushBudgetMs"/> 预算、失败不拒绝），刷不干净就按脏账本落盘（W8.0）。理由是——关机时
+        /// （<see cref="EffectiveShutdownFlushBudgetMs"/> 预算、失败不拒绝），刷不干净就按脏账本落盘（W8.0）。理由是——关机时
         /// L2 账本应尽量落盘，但前提是缓存表已经静止；因此即便发起程序登不出去，
         /// 也中止 iSCSI 服务、掐断会话。若在途 IO 未能结束则跳过提交，让下次启动要求校验。
         ///
@@ -2298,5 +2379,33 @@ namespace FlyDisk.Engine
         /// 走到这里时**什么都还没动**（会话、盘、缓存全在），用户可以等写盘的程序停下来再试。
         /// </summary>
         VolumeBusy = 5,
+    }
+
+    /// <summary>W8.2-4（C-6）：正常停止的阶段（界面用 当前阶段 + 已用时 显示进度）。</summary>
+    public enum StopPhase
+    {
+        /// <summary>确认克隆卷已写空（W8.0 停止安全门）</summary>
+        CheckingVolumes = 0,
+        /// <summary>登出本程序自动挂载的 iSCSI 会话</summary>
+        LoggingOut = 1,
+        /// <summary>等待在途命令结束</summary>
+        WaitingForIdle = 2,
+        /// <summary>排空写回缓冲并收尾</summary>
+        Draining = 3,
+    }
+
+    /// <summary>W8.2-4（C-6）：一次停止进度（阶段 + 可选轮次）。</summary>
+    public readonly struct StopProgress
+    {
+        public StopProgress(StopPhase phase, int round, int roundCount)
+        {
+            Phase = phase;
+            Round = round;
+            RoundCount = roundCount;
+        }
+
+        public StopPhase Phase { get; }
+        public int Round { get; }
+        public int RoundCount { get; }
     }
 }

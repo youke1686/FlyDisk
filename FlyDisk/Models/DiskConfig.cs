@@ -317,5 +317,11 @@ namespace FlyDisk.Models
 
         /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s，可配置）。</summary>
         public int DrainTimeoutMs { get; set; } = 60000;
+
+        /// <summary>
+        /// W8.2-4（B-1）：关机/注销时刷写克隆卷的预算（毫秒，默认 15 s，可配置）。
+        /// 15 s 是给机械盘推完一次真实脏页积压的余量；0/负值按默认，夹到 [1 s, 60 s]。
+        /// </summary>
+        public int ShutdownFlushBudgetMs { get; set; } = 15000;
     }
 }

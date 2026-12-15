@@ -89,6 +89,13 @@ namespace FlyDisk
         private bool _targetOperationPending;
         private bool _targetOperationStarting;
 
+        // ===== W8.2-4（C-6）停止进度 / 跳过本轮 =====
+        private bool _stopSkipRequested;
+        private StopPhase _stopPhase;
+        private int _stopRound;
+        private int _stopRoundCount;
+        private long _stopProgressStartMs;
+
         /// <summary>上一次成功读到的引擎快照：读失败时用它继续刷新，避免按钮/菜单/状态栏整块停更。</summary>
         private CacheStats? _lastStats;
 
@@ -1381,9 +1388,48 @@ namespace FlyDisk
         /// </summary>
         private void btnStartStop_Click(object? sender, EventArgs e)
         {
-            if (HasTargetWork) return;
+            if (HasTargetWork)
+            {
+                // W8.2-4（C-6）：停止过程中主按钮变成「跳过本轮（强制停止）」。
+                if (_targetOperationPending && !_targetOperationStarting) RequestStopSkip();
+                return;
+            }
             if (IsAnyTargetRunning) StopTarget();
             else StartTarget();
+        }
+
+        /// <summary>W8.2-4（C-6）：停止进度文案（阶段 + 轮次；在停止线程/UI 线程都会被读，只写简单字段）。</summary>
+        private string BuildStopPhaseText()
+        {
+            switch (_stopPhase)
+            {
+                case StopPhase.LoggingOut: return Locale.T("stop.phase.loggingOut");
+                case StopPhase.WaitingForIdle: return Locale.T("stop.phase.waitingForIdle");
+                case StopPhase.Draining: return Locale.T("stop.phase.draining");
+                default:
+                    if (_stopRoundCount > 0)
+                        return Locale.T("stop.phase.checkingVolumes", _stopRound, _stopRoundCount);
+                    return Locale.T("stop.phase.preparing");
+            }
+        }
+
+        /// <summary>
+        /// W8.2-4（C-6）：「跳过本轮（强制停止）」= 先 T3 危险确认，再让正在等待的正常停止尽快退出，
+        /// 随后由 StopTarget 走 ForceStop（一律脏账本）。
+        /// </summary>
+        private void RequestStopSkip()
+        {
+            if (_stopSkipRequested) return;
+            if (!Dialogs.ConfirmDanger(this, Locale.T("stop.skip.title"), Locale.T("stop.skip.body")))
+                return;
+
+            _stopSkipRequested = true;
+            foreach (Session session in _sessions.ToArray())
+            {
+                if (session.Engine.IsRunning) session.Engine.RequestSkipStop();
+            }
+            Log(Locale.T("main.log.stopSkipRequested"));
+            RefreshStatus();
         }
 
         private async void StartTarget()
@@ -2653,6 +2699,11 @@ namespace FlyDisk
         {
             _targetOperationPending = true;
             _targetOperationStarting = false;
+            _stopSkipRequested = false;
+            _stopPhase = StopPhase.CheckingVolumes;
+            _stopRound = 0;
+            _stopRoundCount = 0;
+            _stopProgressStartMs = Environment.TickCount64;
             RefreshStatus();
 
             try
@@ -2666,9 +2717,28 @@ namespace FlyDisk
                 {
                     if (!session.Engine.IsRunning) continue;
 
+                    _stopSkipRequested = false;
+                    _stopPhase = StopPhase.CheckingVolumes;
+                    _stopRound = 0;
+                    _stopRoundCount = 0;
+                    _stopProgressStartMs = Environment.TickCount64;
+                    session.Engine.ResetSkipStop();
+
                     // W8.0：停止前要先确认这块盘上的卷已经写空——刷几百 MB 脏页会花几秒，
                     // 先说一句，免得用户以为按钮卡住了。
                     Log(Locale.T("main.log.stopChecking", DiskText.Short(session.Disk.DiskNumber)));
+
+                    Action<StopProgress> progress = p =>
+                    {
+                        _stopPhase = p.Phase;
+                        _stopRound = p.Round;
+                        _stopRoundCount = p.RoundCount;
+                        try
+                        {
+                            if (IsHandleCreated) BeginInvoke(new Action(RefreshStatus));
+                        }
+                        catch { }
+                    };
 
                     Func<DrainResult, int>? drainPrompt = result =>
                     {
@@ -2690,9 +2760,29 @@ namespace FlyDisk
                             return 0;
                         }
                     };
-                    EngineResult stopped = await Task.Run(() => session.Engine.Stop(true, drainPrompt));
+                    EngineResult stopped = await Task.Run(() => session.Engine.Stop(true, drainPrompt, progress));
                     if (!stopped.Ok)
                     {
+                        // W8.2-4（C-6）：用户已确认跳过本轮 ⇒ 不弹普通失败分支，直接强制停止（脏账本）。
+                        if (_stopSkipRequested)
+                        {
+                            Log(Locale.T("main.log.stopSkipForcing", DiskText.Full(session.Disk, forceOffline: true)));
+                            EngineResult forcedResult = await Task.Run(session.Engine.ForceStop);
+                            if (!forcedResult.Ok)
+                            {
+                                Dialogs.Fail(this, Locale.T("stop.fail.title"),
+                                    Dialogs.Body(forcedResult.Message, Locale.T("stop.force.failed")));
+                                continue;
+                            }
+                            ReportDrainResult(session, forcedResult.Drain);
+                            _sessions.Remove(session);
+                            Log(Locale.T("main.log.stopForced", DiskText.Full(session.Disk, forceOffline: true),
+                                LedgerText(session.Engine.LastLedgerCommit)));
+                            stoppedCount++;
+                            anyLeftOffline = true;
+                            continue;
+                        }
+
                         // **每块失败盘各问一次**：能正常停的就正常停，用户还需要知道是哪块盘出了问题
                         string failure = DescribeStopFailure(stopped);
                         Log(Locale.T("main.log.stopFailedWithDisk",
@@ -2771,6 +2861,10 @@ namespace FlyDisk
             }
             finally
             {
+                _stopSkipRequested = false;
+                _stopPhase = StopPhase.CheckingVolumes;
+                _stopRound = 0;
+                _stopRoundCount = 0;
                 _targetOperationPending = false;
                 RefreshStatus();
             }
@@ -3005,6 +3099,16 @@ namespace FlyDisk
 
             if (HasTargetWork)
             {
+                if (_targetOperationPending && !_targetOperationStarting)
+                {
+                    // W8.2-4（C-6）：停止过程显示"当前步骤 + 已用时"，并允许跳过本轮走强制停止。
+                    long elapsedSec = Math.Max(0, (Environment.TickCount64 - _stopProgressStartMs) / 1000);
+                    btnStartStop.Enabled = !_stopSkipRequested;
+                    btnStartStop.Type = AntdUI.TTypeMini.Error;
+                    btnStartStop.Text = Locale.T("main.button.stopSkip");
+                    lblTargetStatus.Text = Locale.T("main.status.stopProgress", BuildStopPhaseText(), elapsedSec);
+                    return;
+                }
                 btnStartStop.Enabled = false;
                 btnStartStop.Type = AntdUI.TTypeMini.Default;
                 btnStartStop.Text = Locale.T(_targetOperationPending && _targetOperationStarting
