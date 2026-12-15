@@ -182,6 +182,7 @@ namespace FlyDisk
             private readonly AntdUI.PageHeader _header = new();
             private readonly AntdUI.Input _body = new();
             private AntdUI.Button? _cancelButton;
+            private AntdUI.Button? _dangerButton;
 
             public ChoiceForm(string title, string body, string[] choices, bool danger = false)
             {
@@ -244,6 +245,7 @@ namespace FlyDisk
                     };
                     Controls.Add(button);
                     if (i == choices.Length - 1) _cancelButton = button;
+                    if (i == 0) _dangerButton = button;
                     right -= width + gap;
                 }
 
@@ -253,13 +255,10 @@ namespace FlyDisk
                 UIThemeHelper.Apply(this);
                 if (danger)
                 {
+                    // 背景保持默认主题色；只把标题和危险操作按钮（如「仍然启动」）标红。
                     ThemePalette palette = ThemeManager.Palette;
-                    BackColor = palette.DangerBackground;
-                    _header.BackColor = palette.DangerBackground;
-                    _header.ForeColor = palette.DangerForeground;
-                    _body.BackColor = palette.DangerBackground;
-                    _body.ForeColor = palette.DangerForeground;
-                    _body.Tag = "ui:danger";
+                    _header.ForeColor = palette.DangerText;
+                    if (_dangerButton != null) _dangerButton.ForeColor = palette.DangerText;
                 }
             }
 
