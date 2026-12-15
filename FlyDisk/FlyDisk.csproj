@@ -37,8 +37,8 @@
     <!-- exe 的静态图标（**编译期固定、不随主题**）：资源管理器里直接看 exe、以及被固定成
          快捷方式且尚未运行过时，系统取的就是它。运行中的标题栏 / 任务栏 / 托盘走 AppIcon，
          桌面快捷方式走 ShortcutIcon，两者都能跟随主题（见 深色主题.md）。
-         ⚠ 图标(icons\)与帮助文档(帮助文档.html)都随项目放在本目录内，**这里不要再出现 ..\ 上级引用**——
-         本目录要能单独拿出来编译。 -->
+         ⚠ 图标(icons\)与帮助文档(帮助文档.html)都随项目放在本目录内；除下方 ItemGroup 明确的
+         FlyDisk.ISCSI 项目引用（仓库内唯一可编译 iSCSI fork 源码）这一例外外，**不要再出现 ..\ 上级引用**。 -->
     <ApplicationIcon>icons\icon-light.ico</ApplicationIcon>
   </PropertyGroup>
 
@@ -75,6 +75,9 @@
     <EmbeddedResource Include="帮助文档.html">
       <LogicalName>FlyDisk.help.html</LogicalName>
     </EmbeddedResource>
+
+    <!-- LGPL / GPL 等许可证全文：随构建/发布输出复制，满足第三方许可证随分发附带全文的要求。 -->
+    <Content Include="Licenses\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

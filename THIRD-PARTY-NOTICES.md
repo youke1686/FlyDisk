@@ -50,13 +50,16 @@
 
 **版权声明**：Copyright © Tal Aloni 2012-2024
 
-**改动说明（均为 FlyDisk 增量，文件内以“FlyDisk 增量”注释标出）**：
+**改动说明（均为 FlyDisk 增量，文件内以“FlyDisk 增量”注释标出；共 11 个文件）**：
 
-1. `VirtualSCSITarget`：`SynchronizeCache10/16` 真正调用 `IFlushableBlockDevice.Flush()/FlushRange()`（上游直接返回 Good）；Write6/10/16 解析并执行 FUA；Caching 页的 WCE/RCD 可配置（默认 WCE=0、RCD=1）。
-2. `SCSICommandDescriptorBlock`：补 `SynchronizeCache16`（0x91）的解析与分发；10/16 字节 CDB 解析并回写 FUA 位。
-3. `ISCSISession.IsFirstCmdSNPreceding`：`2 ^ 31 - 1`（异或，实际 28）改为 `(1u << 31) - 1`。
-4. `CountdownLatch.WaitUntilZero(int)` 与登出/连接释放：加 10 秒超时，避免一条卡住的 SCSI 命令永久挂住停止流程。
-5. 新增 `IFlushableBlockDevice` 接口（`DiskAccessLibrary.Disk` 没有 Flush，故旁挂）。
+1. `ISCSI/SCSITarget/VirtualSCSITarget.cs`：`SynchronizeCache10/16` 真正调用 `IFlushableBlockDevice.Flush()/FlushRange()`（上游直接返回 Good）；Write6/10/16 解析并执行 FUA；Caching 页的 WCE/RCD 可配置（默认 WCE=0、RCD=1）；W8.1 热路径日志门禁（先判级别再格式化）。
+2. `ISCSI/SCSI/SCSICommandDescriptorBlock/SCSICommandDescriptorBlock.cs`：补 `SynchronizeCache16`（0x91）的解析与分发；10/16 字节 CDB 解析并回写 FUA 位。
+3. `ISCSI/ISCSI.Server/ISCSISession.cs`：`IsFirstCmdSNPreceding` 由 `2 ^ 31 - 1`（异或，实际 28）改为 `(1u << 31) - 1`。
+4. `Utilities/Threading/CountdownLatch.cs`、`ISCSI/ISCSI.Server/ConnectionManager.cs`、`ISCSI/ISCSI.Server/ISCSIServer.Logout.cs`：登出/连接释放等待加 10 秒超时，避免一条卡住的 SCSI 命令永久挂住停止流程。
+5. `ISCSI/SCSITarget/IFlushableBlockDevice.cs`（新增）：`IFlushableBlockDevice` 接口（`DiskAccessLibrary.Disk` 没有 Flush，故旁挂）。
+6. `ISCSI/ISCSI.Server/ISCSITarget.cs`：Caching 页 WCE 可配置（写透传 false，写回由 TargetService 置 true）。
+7. `ISCSI/ISCSI.Server/ISCSIServer.cs`、`ISCSI/ISCSI.Server/ISCSIServer.PDUProcessor.cs`：W8.1 日志门禁、接收/解析/校验/分发/入队与发送分段计时、收发缓冲加大、响应攒批发送（scatter-gather，单次 16 条或 64 KiB 封顶）。
+8. `ISCSI/SCSITarget/SCSITarget.cs`：W8.2-7 命令队列 worker 异常隔离（错误完成当前命令/回调）并补 `Stop()`/`WorkerAlive` 收尾，修复原库 worker 线程永不退出。
 
 **改动说明**：只调整了命名空间与文件布局；删除了 CLI 外壳、盘符转换器与模块扫描；过滤判据改为"句柄原始设备路径是否以目标盘的卷前缀开头"，并加入取消与进度回调。原实现的 `Watchdog` / `WorkerThreadWithDeadLockDetection` 未采用（它会留下无法终止的线程）。
 
