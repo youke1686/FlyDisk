@@ -79,10 +79,12 @@ FlyDisk's cache has two levels, uniformly called the **L1 cache** and the **L2 c
 
 ### How the Cache Works
 
-We currently support read caching only. When the system needs to read data from the drive:
+FlyDisk supports two-level read caching (L1/L2) and RAM write-back in Speed mode (default 2 s window; optional Speed·Protected writes each request to the L2 journal first). Read caching works as follows:
 
 - Default system behavior: read directly from the source drive (there is a small amount of memory cache, but it is usually negligible).
 - Our behavior: read preferentially from L1 / L2; only if the data is in neither do we fall back to the source drive, and at the same time place it directly into L1, and into L2 as needed, so that the next read of the same data is accelerated.
+
+> **Write-back risk**: in Speed mode without Speed·Protected (no usable L2 or the plain Speed tier), acknowledged writes live only in RAM; power loss, a bluescreen, or a force-kill loses writes still in the write-back window. Startup requires a red strong confirmation and Mode Management highlights it in red. The default L1 hard cap is 25% of physical RAM (minimum 256 MiB; adjust L1MaxBytes in config.json, -1 = watermark-only).
 
 > **Note**: L2 survives reboots, but after an abnormal exit, the target drive being manually brought online, etc., a full verification is required to ensure the data is correct. If a problem is detected at startup, the program pops up a dialog for you to choose.
 

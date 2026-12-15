@@ -15,7 +15,7 @@
 **当前状态（2026-12-15 更新）**
 
 - 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；`main` = `0590664`；发布 tag `v0.2.0-beta` = `0247aab`。
-- 静态测试 **508/508 通过**（2026-12-15，W8.2-1/2/3/5/6/7 落地后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
+- 静态测试 **526/526 通过**（2026-12-15，W8.2 非真机批次 1/2/3/5/6/7/8/9/10 落地后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
 - **界面重构（2026-12-09，7 项需求）已落地**：左导航 + 右内容区、主页双信息区 + 硬盘温度/状态卡片、机械硬盘小知识、
@@ -24,8 +24,8 @@
 - **当前施工（2026-12-15 起）**：按 `D:\机械增压\FlyDisk_下一步工作清单与方案.md`（2026-12-15 评审修订版）执行 **W8.2 数据安全收口**，
   施工清单 `docs/数据安全收口_施工清单_20261214.md` 已同步修订：A-1 改 fail-closed（非空日志默认 T6 强警告）、新增 W8.2-3 L2 可信收紧、
   A-2a 背压有界（默认 30 s）、B-3/B-4 前移到 B-9 之前并补进程强杀恢复、故障注入为跨批强制项。
-  进度：**W8.2-1 A-1 / W8.2-2 A-5+C-2 / W8.2-3 L2 可信收紧 / W8.2-5 A-2a / W8.2-6 A-4+A-2b / W8.2-7 B-3/B-4+强杀恢复 已落地（2026-12-15，508/508）**；W8.2-0 真机预验证（A-3 锁卷四项 / A-1/A-5 复现 / 强杀基线）待真机；
-  下一步 **W8.2-8 B-9 默认开启 ParallelTarget** 与 **W8.2-4 A-3/B-1/C-6**（锁卷，必须先过 W8.2-0 锁卷四条真机，否则不开工）；
+  进度：**W8.2-1/2/3/5/6/7/8/9/10 已落地（2026-12-15，526/526）**；W8.2-0 真机预验证（A-3 锁卷四项 / A-1/A-5 复现 / 强杀基线）与 R1–R9 待真机；
+  唯一未开工批次 **W8.2-4 A-3/B-1/C-6**（锁卷，必须先过 W8.2-0 锁卷四条真机，否则不开工）；之后进入 W8.3 组提交；
   之后其余批次；**多会话 iSCSI 不再默认接续，须先过 Gate A**。
   理由：写回 / 日志 / 停止链上有 5 条"已确认写可能丢"的路径，多会话会成倍放大。
   2026-12-15 合并前的 UI 动画/调度改动已单独提交 `47353c3`（构建 0 错误、298/298），不混入 W8.2 提交。
@@ -155,6 +155,7 @@
   **W8.2-5（A-2a，已落地 2026-12-15）**：源写只保留 `WriteBatchToSource`（锁内同步刷 `WriteBatchLocked`/`FlushBatchLocked` 已删除）；写流程为锁外等待/预留日志容量 → 准备整块 → `_journalLock` 内 `Append+Flush(true)`（fsync 不持 `_ioLock`）→ 入缓冲表；日志 80% 高水位唤醒搬运工、100% 有界背压（默认 30 s，覆盖仅测试用），超时 IOException + 健康降级（拒绝新写、`OnWriteBackDegraded` 告警、已确认写保留可 drain）；有日志 FLUSH/FUA 直接成功，无日志等搬运工排空，`FlushRange` 转发 `Flush`；读栅栏只由 WRITE 命令推进。
   **W8.2-6（A-4/A-2b，已落地 2026-12-15）**：`DrainWrites` 返回 `DrainResult`（超时默认 60 s 可配置，`DrainTimeoutMs`；连续失败 3 次/超时返回 Incomplete，可再次调用继续等待）；双写冻结放弃剩余脏块（GuardFrozen、不写源盘）；停止时可交互选择继续等待/强制停止（放弃并落脏账本）/取消停止（不放弃数据继续等待）；停止结果经 `EngineResult.Drain` 带出，主界面 T1/T2 告知 + `state.json` 审计 `LastDropped*`；`ScsiParallelTarget` 改为读 N/写 1（严格 FIFO）/其余 1，FLUSH 不进队列并等待写栅栏，写按 [firstLba,lastLba] 登记 writeSeq，读只依赖重叠在途最大写序号并退回队尾短等（依赖只算一次）。
   **W8.2-7（B-3/B-4，已落地 2026-12-15）**：`ScsiParallelTarget` worker 循环与 `ExecuteOne` 异常边界（置 `WorkersFaulted`、错误完成当前/待执行命令、唤醒 FLUSH/读等待者）；`Stop()` 停队列、失败在途、Join worker 并等待 FLUSH 任务；`SCSITarget` 补 `Stop()`/`WorkerAlive` 与异常隔离，`TargetService.StopCore` 依次停并行外壳、内层 `VirtualSCSITarget` worker 后再关 LUN 后端；`IscsiInitiator.CleanupStale` 覆盖多盘 `-N` IQN 后缀与端口偏移、按会话去重登出；登录前检测同身份残留克隆盘（再清理/等待，仍残留则拒绝启动），克隆盘检查通过前复核源盘仍脱机。
+  **W8.2-8/9/10（2026-12-15）**：B-9 `ParallelTarget` 默认 true（旧配置缺字段按 true，显式 false 保留；CacheStats/Inspector 显示生效路径）；B-5/B-6 删除 `third_party/ISCSI` 存档副本、`Licenses\**` 随构建/发布复制、THIRD-PARTY-NOTICES 11 个修改文件清单；B-2 无 L2/无断电保护极速红字状态 + 启动前红字强确认（保留模式不禁止）；C-1 预热退化优先 freq≥1 且上限 min(1M, L1 槽数/4)；C-3 日志单条记录上限 8 MiB；C-4 ConfigSchemaVersion=3 且 v2 保留迁移并一次性提示 L1 默认 25%；C-5 索引装载按容器头槽数再夹一次；C-7 删除 AppState 三个旧远程死字段并清理远程形态注释；README/README_en/帮助文档中英同步。
   **性能口径（2026-12-07 修复）**：日志文件**绝不能用 `FileOptions.WriteThrough` 打开**——它按单次 `Write` 生效，逐块写 = 每 4 KiB 一次同步设备写，1 MiB 记录要 250 ms（4 MB/s 封顶，真机 CDM SEQ 写 3.3 MB/s 的根因）。现为“多次 Write + 一条记录一次 `Flush(true)`”，确认仍在 fsync 之后，耐久性不变；实测 1 MiB 记录 5.5 ms（190 MB/s）。见 `docs/W6-3_写回日志性能修复_记录.md`。
 
 ### 2.5 远程形态（**已下线**，2026-12-08）
@@ -183,7 +184,7 @@
 
 ### 2.8 并行 target（W8.1，进行中）
 
-- **开关**：`config.json` 的隐藏项 `ParallelTarget`（默认 false，界面不提供，会话启动时读一次）。false ⇒ 命令队列由库的 `SCSITarget` 管，与 W7 及以前逐行一致；true ⇒ 走 `ScsiParallelTarget`。
+- **开关**：`config.json` 的隐藏项 `ParallelTarget`（W8.2-8 起默认 true，界面不提供，会话启动时读一次）。false ⇒ 命令队列由库的 `SCSITarget` 管，与 W7 及以前逐行一致；true ⇒ 走 `ScsiParallelTarget`。Inspector 详细页显示当前生效路径。
 - **P0（已落地）**：外壳与库的队列**同构**（单 worker、严格 FIFO），读写行为不变，只多记"排队等了多久 / 执行花了多久"；停止时在 `debug-security.log` 落一行 `[W8.1 perf]`（含回源次数/字节/均耗时）。用 `w81_bench.ps1` 做 QD 扫描、与 diskspd 端到端时延对照，回答"154 µs 里有多少是我们的层"。
 - **已知的坑**：`ISCSITarget.WriteCacheEnabled` 的 setter 只认内部的 `VirtualSCSITarget`（`as` 转换失败即静默空操作）。包了外壳以后必须**直接设内层**，否则极速模式做 RAM 写回却告诉 Windows `WCE=0`，FLUSH 不再被当回事（丢数据级别）。有回归测试。
 - **P1a（已落地）**：读路径拆成**相 1 查询（持 `_ioLock`）/ 相 2 回源（不持锁）/ 相 3 回填（持锁 + 写代次比对）**；`ScsiParallelTarget` 按命令类型分流——READ 走 K 个读 worker（`ParallelWorkers`，默认 4），**其余一切（写 / SYNCHRONIZE CACHE / INQUIRY）仍走单线程 FIFO**，写序与 FLUSH 屏障不变。
@@ -280,7 +281,7 @@ D:\机械增压\FlyDisk\
   `dotnet build "D:\机械增压\FlyDisk\FlyDisk\FlyDisk.csproj" -c Debug -o "D:\机械增压\_build\UI" --nologo`
 - 测试：
   `dotnet build "D:\机械增压\_测试\UI\UI.Tests.csproj" -c Debug -o "D:\机械增压\_build\UITests" --nologo`
-  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **508/508**（2026-12-15 W8.2-1/2/3/5/6/7 后；新增 A-1 57 项、A-5/C-2 18 项、L2 可信 11 项、A-2a 24 项、A-4/A-2b 23 项、B-3/B-4 73 项等），以最新 RESULT 为准；
+  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **526/526**（2026-12-15 W8.2 非真机批次全部落地后；含 A-1/A-5/L2 可信/A-2a/A-4/A-2b/B-3/B-4/B-9/B-2/C 组测试），以最新 RESULT 为准；
   唯一失败项「缓冲排空后快路恢复」在系统内存 > 95% 时必现（L1 被水位保护关闭），空闲时复跑即过。
   界面截图：`FlyDisk.UI.Tests.exe --shots` 会把主窗口各页与三个工具窗截图写到 `_build\UITests\shots\`。
 - 基准：`w81_bench.ps1 -Drive <盘符> -SizeMB 64 -Tag hit-on`（diskspd QD 扫描，结果落 `docs/测试报告/W8.1`）。
