@@ -110,8 +110,15 @@ namespace FlyDisk.Engine
         /// </summary>
         public bool AllowOnlineLedger { get; init; }
 
+        /// <summary>
+        /// W8.2-3：界面预检已确认 L2 账本可信（计数器匹配）或用户已通过全量校验修好账本。
+        /// 默认 false（fail-closed）：引擎遇到已有账本且本项为 false、且未显式风险接受时拒绝装载。
+        /// </summary>
+        public bool LedgerTrustEstablished { get; init; }
+
         /// <summary>由本地物理盘的只读信息构造</summary>
-        public static BlockSourceInfo FromDisk(PhysicalDiskInfo info, bool wasOnline, bool allowOnlineLedger = false) => new()
+        public static BlockSourceInfo FromDisk(PhysicalDiskInfo info, bool wasOnline, bool allowOnlineLedger = false,
+            bool ledgerTrustEstablished = false) => new()
         {
             Model = info.Model,
             SerialNumber = info.SerialNumber,
@@ -123,7 +130,8 @@ namespace FlyDisk.Engine
             WasOnline = wasOnline,
             IsRemovableDevice = info.IsRemovableDevice,
             IsHotPlugDisk = info.IsHotPlugDisk,
-            AllowOnlineLedger = allowOnlineLedger
+            AllowOnlineLedger = allowOnlineLedger,
+            LedgerTrustEstablished = ledgerTrustEstablished
         };
     }
 }

@@ -290,13 +290,14 @@ namespace FlyDisk.Engine
         /// **仅当用户在预检里明确选了「无视风险启动」时为 true**：允许在"盘原本联机"时装载 L2 账本。
         /// 引擎不按设备类型自行放行，默认 false（见 AGENTS.md §2.3）。
         /// </param>
-        public EngineResult Start(PhysicalDiskInfo target, bool allowOnlineLedger = false)
+        public EngineResult Start(PhysicalDiskInfo target, bool allowOnlineLedger = false,
+            bool ledgerTrustEstablished = false)
         {
             lock (_lifecycleLock)
             {
                 EngineResult pending = EnsureCleanupComplete();
                 if (!pending.Ok) return pending;
-                return StartLocalCore(target, allowOnlineLedger);
+                return StartLocalCore(target, allowOnlineLedger, ledgerTrustEstablished);
             }
         }
 
@@ -358,7 +359,8 @@ namespace FlyDisk.Engine
             return IsStopping ? EngineResult.Reject(Locale.T("engine.stop.pending")) : EngineResult.Success;
         }
 
-        private EngineResult StartLocalCore(PhysicalDiskInfo target, bool allowOnlineLedger = false)
+        private EngineResult StartLocalCore(PhysicalDiskInfo target, bool allowOnlineLedger = false,
+            bool ledgerTrustEstablished = false)
         {
             if (IsRunning) return EngineResult.Success;
 
@@ -387,7 +389,8 @@ namespace FlyDisk.Engine
                                             $"扇区 {target.BytesPerSector} B × {geometry.SectorsPerBlock} = {geometry.BlockSize} B/块" +
                                             $"（Slab {geometry.SlabBytes / 1024} KiB / {geometry.SlotsPerSlab} 槽）");
 
-                EngineResult result = RunWithSource(device, device.ToBlockSourceInfo(allowOnlineLedger));
+                EngineResult result = RunWithSource(device,
+                    device.ToBlockSourceInfo(allowOnlineLedger, ledgerTrustEstablished));
                 if (result.Ok)
                 {
                     StartSourceGuard();

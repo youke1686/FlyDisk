@@ -380,6 +380,11 @@ namespace FlyDisk.Engine
                     if (source.WasOnline && !source.AllowOnlineLedger)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedOnline"));
 
+                    // W8.2-3：已有账本必须有界面预检的可信确认（计数器匹配 / 校验通过）或显式风险接受，
+                    // 否则按 fail-closed 拒绝装载（不再因为“盘脱机 + 内建盘”就自动信任）。
+                    if (!source.LedgerTrustEstablished && !source.AllowOnlineLedger)
+                        throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedUnproven"));
+
                     // 身份戳必须对得上：每次开机都换戳 ⇒ 对不上就是"上次没正常关服"
                     if (!TryLoadIndex(previousId))
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));

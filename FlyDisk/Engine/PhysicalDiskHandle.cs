@@ -175,8 +175,8 @@ namespace FlyDisk.Engine
 
         /// <summary>本块源的"身份与形状"（缓存层需要的那几项，见 <see cref="BlockSourceInfo"/>）</summary>
         /// <param name="allowOnlineLedger">用户明确选了「无视风险启动」时才传 true（见 <see cref="BlockSourceInfo.AllowOnlineLedger"/>）</param>
-        public BlockSourceInfo ToBlockSourceInfo(bool allowOnlineLedger = false)
-            => BlockSourceInfo.FromDisk(Info, WasOnline, allowOnlineLedger);
+        public BlockSourceInfo ToBlockSourceInfo(bool allowOnlineLedger = false, bool ledgerTrustEstablished = false)
+            => BlockSourceInfo.FromDisk(Info, WasOnline, allowOnlineLedger, ledgerTrustEstablished);
 
         /// <summary>
         /// 用**当前句柄**读一次 SMART 累计写入计数。失败返回 false（桥 / 盘不支持，不是错误）。

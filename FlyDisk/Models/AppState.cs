@@ -59,6 +59,13 @@ namespace FlyDisk.Models
         /// </summary>
         public bool RiskBypassAccepted { get; set; }
 
+        /// <summary>W8.2-3：最近一次 L2 风险接受审计（仅追加记录最新一条，写入 state.json）。</summary>
+        public string LastL2RiskAcceptanceIdentity { get; set; } = string.Empty;
+        /// <summary>最近一次 L2 风险接受时间（UTC ISO 8601）。</summary>
+        public string LastL2RiskAcceptanceUtc { get; set; } = string.Empty;
+        /// <summary>最近一次 L2 风险接受的原因/风险事实文本。</summary>
+        public string LastL2RiskAcceptanceReason { get; set; } = string.Empty;
+
         /// <summary>上次选择的那块物理盘的**身份串**（只用于选盘框预选）</summary>
         public string PhysicalDiskIdentity { get; set; } = string.Empty;
 

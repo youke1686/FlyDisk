@@ -1457,7 +1457,8 @@ namespace FlyDisk
             {
                 var started = new List<Session>();
                 var failures = new List<string>();
-                StartFailKind kind = await StartAllAsync(picked, runL2Preflight: true, started, failures);
+                var l2Decisions = new Dictionary<string, (bool AllowOnline, bool LedgerTrusted)>(StringComparer.Ordinal);
+                StartFailKind kind = await StartAllAsync(picked, runL2Preflight: true, started, failures, l2Decisions);
 
                 if (kind == StartFailKind.CloneDisk)
                 {
@@ -1479,7 +1480,7 @@ namespace FlyDisk
 
                     started.Clear();
                     failures.Clear();
-                    kind = await StartAllAsync(picked, runL2Preflight: false, started, failures);
+                    kind = await StartAllAsync(picked, runL2Preflight: false, started, failures, l2Decisions);
                 }
 
                 if (kind != StartFailKind.None)
@@ -1820,7 +1821,8 @@ namespace FlyDisk
         /// </summary>
         private async Task<StartFailKind> StartAllAsync(
             IReadOnlyList<PhysicalDiskInfo> picked, bool runL2Preflight,
-            List<Session> started, List<string> failures)
+            List<Session> started, List<string> failures,
+            Dictionary<string, (bool AllowOnline, bool LedgerTrusted)> l2Decisions)
         {
             for (int index = 0; index < picked.Count; index++)
             {
@@ -1841,12 +1843,23 @@ namespace FlyDisk
                         return StartFailKind.Cancelled;
                     }
 
-                    // L2 预检只在第一轮做；重试时不再问用户（他刚才已经对 L2 拍过板）
+                    // L2 预检只在第一轮做；重试时不再问用户（沿用第一轮已拍板的信任结果）
+                    string diskIdentity = PhysicalDiskHandle.DescribeIdentity(disk);
                     bool allowOnlineLedger = false;
-                    if (runL2Preflight && !RunL2Preflight(session.Config, disk, out allowOnlineLedger))
+                    bool ledgerTrustConfirmed = false;
+                    if (runL2Preflight)
                     {
-                        Log(Locale.T("main.log.startCancelledAtL2", DiskText.Full(disk)));
-                        return StartFailKind.Cancelled;
+                        if (!RunL2Preflight(session.Config, disk, out allowOnlineLedger, out ledgerTrustConfirmed))
+                        {
+                            Log(Locale.T("main.log.startCancelledAtL2", DiskText.Full(disk)));
+                            return StartFailKind.Cancelled;
+                        }
+                        l2Decisions[diskIdentity] = (allowOnlineLedger, ledgerTrustConfirmed);
+                    }
+                    else if (l2Decisions.TryGetValue(diskIdentity, out var decision))
+                    {
+                        allowOnlineLedger = decision.AllowOnline;
+                        ledgerTrustConfirmed = decision.LedgerTrusted;
                     }
 
                     bool ok = false;
@@ -1856,7 +1869,7 @@ namespace FlyDisk
                         try
                         {
                             (bool startOk, string startFailure) =
-                                await StartTargetCore(session.Engine, disk, allowOnlineLedger);
+                                await StartTargetCore(session.Engine, disk, allowOnlineLedger, ledgerTrustConfirmed);
                             ok = startOk;
                             failure = startFailure;
                             break;
@@ -1922,9 +1935,11 @@ namespace FlyDisk
         /// 用户在热插拔盘的提示里选了「无视风险启动」⇒ true（透传给引擎，见 BlockSourceInfo.AllowOnlineLedger）。
         /// 其余情况一律 false。
         /// </param>
-        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk, out bool allowOnlineLedger)
+        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk, out bool allowOnlineLedger,
+            out bool ledgerTrustConfirmed)
         {
             allowOnlineLedger = false;
+            ledgerTrustConfirmed = false;
 
             // 本次**不启用 L2**、但缓存目录里还留着**这块盘**的 L2 账本时，先问用户
             // （此刻还没脱机、系统状态一点没动；详细理由见 ConfirmL2LedgerUnused）。
@@ -1934,7 +1949,7 @@ namespace FlyDisk
             // 紧随其后的启动若还看旧快照就会继续判"联机"、逼用户再点一次。
             bool wasOnlineNow = PhysicalDiskHandle.Probe(disk.DiskNumber).IsOnline;
             return PrepareL2BeforeStart(config, BlockSourceInfo.FromDisk(disk, wasOnlineNow),
-                disk, out allowOnlineLedger);
+                disk, out allowOnlineLedger, out ledgerTrustConfirmed);
         }
 
         /// <summary>
@@ -2180,9 +2195,10 @@ namespace FlyDisk
         /// </param>
         /// <returns>true = 可以继续启动；false = 用户中止或预检失败</returns>
         private bool PrepareL2BeforeStart(DiskConfig config, BlockSourceInfo source, PhysicalDiskInfo disk,
-            out bool allowOnlineLedger)
+            out bool allowOnlineLedger, out bool ledgerTrustConfirmed)
         {
             allowOnlineLedger = false;
+            ledgerTrustConfirmed = false;
             try
             {
                 // 所有"清空"类提示都要**精确到盘**，并统一走 DiskText
@@ -2218,45 +2234,42 @@ namespace FlyDisk
                 // ①′ **块大小必须与容器一致**：不一致时连校验都跑不了，只能清空重建或中止。
                 if (!HandleBlockSizeMismatch(config, diskText)) return false;
 
-                // ② 判定可信度（详见 docs/L2可信判据改造_SMART写入计数与账本v4.md）
+                // ② 判定可信度（W8.2-3 fail-closed：读不到计数 / 无基线 / 未证明可靠一律不可信，
+                // 不再对“内建盘”自动放行；设备类型不再影响结论）
                 bool bypassAllowed = _config.AllowRiskBypass;
                 bool bypassEligible = false;
-                string untrusted;
+                string untrusted = string.Empty;
 
-                if (probe.Status == L2LedgerStatus.Stale)
+                if (probe.Status == L2LedgerStatus.Clean)
                 {
-                    untrusted = Locale.T("engine.start.l2LedgerStale");
-                    bypassAllowed = false;
-                }
-                else if (probe.Status == L2LedgerStatus.Dirty)
-                {
-                    untrusted = Locale.T("engine.l2.stampMismatch");
-                    bypassAllowed = false;
-                }
-                else if (source.WasOnline)
-                {
-                    // 联机 = 系统必然挂载 / 写过它，不读计数，直接判不可信
-                    untrusted = Locale.T("engine.start.l2OnlineNeedsVerify", diskNumber);
-                    bypassEligible = true;
-                }
-                else
-                {
-                    untrusted = JudgeBySourceWriteCounters(probe, diskNumber, out bool evidenceUsable);
-                    if (untrusted.Length == 0)
+                    L2CounterEvidence evidence = ReadSourceWriteCounterEvidence(probe, diskNumber,
+                        out ulong storedWritten, out ulong currentWritten);
+                    L2TrustDecision decision = L2TrustPolicy.Evaluate(probe.Status, source, evidence,
+                        storedWritten, currentWritten);
+                    if (decision.Trusted)
                     {
+                        ledgerTrustConfirmed = true;
                         Log(Locale.T("main.log.l2WriteCountersUnchanged", diskText));
-                    }
-                    else if (!evidenceUsable && !source.IsRemovableDevice && !source.IsHotPlugDisk)
-                    {
-                        // 内建盘 + 读不到计数：**回退原判据**（脱机 + 戳一致 ⇒ 放行）
-                        Log(Locale.T("main.log.l2CountersUnavailableInternal", diskText));
-                        LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 计数不可用，内建盘回退原判据（放行）");
-                        untrusted = string.Empty;
                     }
                     else
                     {
-                        bypassEligible = true;
+                        untrusted = FormatL2TrustMessage(decision, diskNumber);
+                        bypassEligible = decision.BypassEligible;
+                        if (!bypassEligible) bypassAllowed = false;
                     }
+                }
+                else
+                {
+                    L2TrustDecision decision = L2TrustPolicy.Evaluate(probe.Status, source, L2CounterEvidence.Unknown);
+                    untrusted = FormatL2TrustMessage(decision, diskNumber);
+                    bypassEligible = decision.BypassEligible;
+                    if (!bypassEligible) bypassAllowed = false;
+                }
+
+                if (untrusted.Length > 0)
+                {
+                    LogService.DebugFile(
+                        $"L2 预检：磁盘 {diskNumber} 账本不可信（status={probe.Status}, 允许风险接受={bypassAllowed}）：{untrusted}");
                 }
 
                 if (untrusted.Length > 0)
@@ -2264,8 +2277,8 @@ namespace FlyDisk
                     int choice;
                     if (bypassAllowed)
                     {
-                        // 隐藏开关打开时才有第四项：无视风险启动 / 校验 / 清空 / 中止
-                        choice = Dialogs.Choose(this, Locale.T("dialog.l2NeedsVerify"),
+                        // W8.2-3：显式风险接受只走 T6 强警告，确认后审计到 state.json 与诊断日志
+                        choice = Dialogs.ChooseDanger(this, Locale.T("dialog.l2NeedsVerify"),
                             Locale.T("main.msg.l2NeedsVerifyUnifiedBypass", untrusted),
                             Locale.T("l2.choose.startAnyway"), Locale.T("l2.choose.verify"),
                             Locale.T("l2.choose.clear"), Locale.T("l2.choose.abort"));
@@ -2273,7 +2286,17 @@ namespace FlyDisk
                         if (choice == 0)
                         {
                             allowOnlineLedger = true;
+                            ledgerTrustConfirmed = false;
+                            _state.LastL2RiskAcceptanceIdentity = PhysicalDiskHandle.DescribeIdentity(disk);
+                            _state.LastL2RiskAcceptanceUtc = DateTime.UtcNow.ToString("O");
+                            _state.LastL2RiskAcceptanceReason = untrusted;
+                            StateService.Save(_state, out string auditError);
                             Log(Locale.T("main.log.l2BypassRisk", diskNumber));
+                            Log(Locale.T("main.log.l2RiskAccepted", diskText, untrusted));
+                            LogService.DebugFile(
+                                $"L2 风险接受审计：磁盘 {diskNumber} identity={_state.LastL2RiskAcceptanceIdentity} " +
+                                $"utc={_state.LastL2RiskAcceptanceUtc} reason={untrusted}" +
+                                (auditError.Length > 0 ? $"（state.json 保存失败：{auditError}）" : ""));
                             return ConfirmCapacityChange(config, diskText);
                         }
                         if (choice == 3)
@@ -2297,7 +2320,7 @@ namespace FlyDisk
                             body += "\r\n\r\n" + Locale.T("main.msg.l2BypassHint");
                         }
 
-                        choice = Dialogs.Choose(this, Locale.T("dialog.l2NeedsVerify"), body,
+                        choice = Dialogs.ChooseDanger(this, Locale.T("dialog.l2NeedsVerify"), body,
                             Locale.T("l2.choose.verify"), Locale.T("l2.choose.clear"), Locale.T("l2.choose.abort"));
 
                         if (choice == 2)
@@ -2330,6 +2353,7 @@ namespace FlyDisk
                     }
 
                     Log(Locale.T("main.log.l2VerifyPassed"));
+                    ledgerTrustConfirmed = true;
                 }
 
                 // ③ 容量变了吗 / 超过缓存盘可用空间了吗
@@ -2345,42 +2369,52 @@ namespace FlyDisk
         }
 
         /// <summary>
-        /// 启动前预检的"源盘写入计数"判据：
-        /// 返回空串 = 计数没变（账本可信）；返回非空 = 原因文案。
-        /// <paramref name="evidenceUsable"/> = 这份证据是否可用于判定（读不到 / 未证明活性 / 没基线时为 false，
-        /// 由调用方决定是否回退到内建盘的老判据）。
+        /// 启动前预检读取源盘 SMART 写入计数证据（W8.2-3）：读不到 / 未证明活性 / 无基线 ⇒ Unknown
+        /// （fail-closed，不再按内建盘放行）；可读可靠且相等 ⇒ Matching；变化 ⇒ Changed。
         /// </summary>
-        private string JudgeBySourceWriteCounters(L2LedgerProbe probe, int diskNumber, out bool evidenceUsable)
+        private L2CounterEvidence ReadSourceWriteCounterEvidence(L2LedgerProbe probe, int diskNumber,
+            out ulong storedWritten, out ulong currentWritten)
         {
-            evidenceUsable = false;
+            L2SourceState stored = probe.Source;
+            storedWritten = unchecked((ulong)stored.LbaWritten);
+            currentWritten = 0;
 
             if (!PhysicalDiskHandle.TryReadSmartCounters(diskNumber, out SmartCounterSnapshot current) ||
                 !current.Valid)
             {
-                LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 读不到 SMART 写入计数");
-                return Locale.T("engine.start.l2SourceWritesUnknown", diskNumber);
+                LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 读不到 SMART 写入计数（按不可信处理）");
+                return L2CounterEvidence.Unknown;
             }
 
-            L2SourceState stored = probe.Source;
+            currentWritten = current.Written;
             LogService.DebugFile(
-                $"L2 预检：磁盘 {diskNumber} SMART 写入 {current.Written}，账本基线 {unchecked((ulong)stored.LbaWritten)}" +
+                $"L2 预检：磁盘 {diskNumber} SMART 写入 {current.Written}，账本基线 {storedWritten}" +
                 $"（有效 {stored.Valid} / 活性 {stored.Live} / 有基线 {stored.HasBaseline}）");
 
             if (!stored.Valid || !stored.HasBaseline || !stored.Live)
             {
                 LogService.DebugFile(
                     $"L2 预检：磁盘 {diskNumber} 计数不可用" +
-                    $"（Valid={stored.Valid} / 活性={stored.Live} / 有基线={stored.HasBaseline}）");
-                return Locale.T("engine.start.l2SourceWritesUnknown", diskNumber);
+                    $"（Valid={stored.Valid} / 活性={stored.Live} / 有基线={stored.HasBaseline}；按不可信处理）");
+                return L2CounterEvidence.Unknown;
             }
 
-            evidenceUsable = true;
-            if (unchecked((long)current.Written) == stored.LbaWritten) return string.Empty;
+            if (unchecked((long)current.Written) == stored.LbaWritten) return L2CounterEvidence.Matching;
 
-            LogService.DebugFile(
-                $"L2 预检：磁盘 {diskNumber} 计数变化 {unchecked((ulong)stored.LbaWritten)} -> {current.Written}");
-            return Locale.T("engine.start.l2SourceWritesChanged",
-                diskNumber, unchecked((ulong)stored.LbaWritten), current.Written);
+            LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 计数变化 {storedWritten} -> {current.Written}");
+            return L2CounterEvidence.Changed;
+        }
+
+        private static string FormatL2TrustMessage(L2TrustDecision decision, int diskNumber)
+        {
+            return decision.ReasonKey switch
+            {
+                "engine.start.l2SourceWritesChanged" => Locale.T(decision.ReasonKey, diskNumber,
+                    decision.StoredWritten, decision.CurrentWritten),
+                "engine.start.l2OnlineNeedsVerify" => Locale.T(decision.ReasonKey, diskNumber),
+                "engine.start.l2SourceWritesUnknown" => Locale.T(decision.ReasonKey, diskNumber),
+                _ => Locale.T(decision.ReasonKey),
+            };
         }
 
         /// <summary>账本格式不兼容 / 损坏：只能「清空重建 / 中止」。</summary>
@@ -2507,9 +2541,10 @@ namespace FlyDisk
         /// 真异常（例如 L2 初始化失败、克隆盘检查不通过）直接上抛，由编排层按类型分流。
         /// </summary>
         private async Task<(bool ok, string failure)> StartTargetCore(
-            TargetService engine, PhysicalDiskInfo target, bool allowOnlineLedger)
+            TargetService engine, PhysicalDiskInfo target, bool allowOnlineLedger, bool ledgerTrustConfirmed)
         {
-            EngineResult result = await Task.Run(() => engine.Start(target, allowOnlineLedger));
+            EngineResult result = await Task.Run(() =>
+                engine.Start(target, allowOnlineLedger, ledgerTrustConfirmed));
             if (result.Ok) return (true, string.Empty);
 
             // Rejected：预期内的拒绝（选错盘 / 参数不对）
