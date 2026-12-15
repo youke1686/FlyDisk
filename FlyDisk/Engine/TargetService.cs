@@ -54,13 +54,13 @@ namespace FlyDisk.Engine
         /// <summary>本次会话的块几何（启动校验时按"该盘的 L2 条目 + 源盘扇区"推导，随后交给缓存与 LUN）</summary>
         private BlockGeometry? _geometry;
 
-        /// <summary>本地源盘的身份串（远程形态为 null）：决定"用哪个 L2 条目的块大小"</summary>
+        /// <summary>本地源盘的身份串（未启动时为 null）：决定"用哪个 L2 条目的块大小"</summary>
         private string? _diskIdentity;
 
-        /// <summary>本地形态的独占盘句柄（**远程形态为 null**——那边没有本地源盘要管）</summary>
+        /// <summary>本地形态的独占盘句柄（未启动时为 null）</summary>
         private PhysicalDiskHandle? _device;
 
-        /// <summary>当前块源（本地 = 上面的句柄；远程 = 协议客户端）。缓存与 LUN 后端只认它</summary>
+        /// <summary>当前块源的描述（与 LUN 后端共用同一份身份信息）</summary>
 
         /// <summary>当前块源的描述：INQUIRY 上报与统计展示都取自它（**不区分形态**）</summary>
         private BlockSourceInfo? _sourceInfo;
@@ -68,7 +68,7 @@ namespace FlyDisk.Engine
         private CacheService? _cache;
         private CachedPhysicalDisk? _disk;
 
-        /// <summary>本地会话开始时读到的 SMART 计数（用于停服时证明计数通道是活的；远程为 default）</summary>
+        /// <summary>本地会话开始时读到的 SMART 计数（用于停服时证明计数通道是活的；未读取时为 default）</summary>
         private SmartCounterSnapshot _sourceCountersAtStart;
 
         /// <summary>
@@ -220,7 +220,7 @@ namespace FlyDisk.Engine
         /// <summary>当前块源的描述（未启动时为 null）</summary>
         public BlockSourceInfo? SourceInfo => _sourceInfo;
 
-        /// <summary>当前本地目标盘的盘号（**远程形态为 -1**；未启动时也是 -1）。仅用于日志与提示文案</summary>
+        /// <summary>当前本地目标盘的盘号（未启动时为 -1）。仅用于日志与提示文案</summary>
         public int LocalDiskNumber => _device?.DiskNumber ?? -1;
 
         /// <summary>监听端点文本（如 "127.0.0.1:3260"）</summary>
@@ -427,6 +427,14 @@ namespace FlyDisk.Engine
             }
         }
 
+        /// <summary>W8.2-10（C-1）：预热退化上限 = min(maxBlocks, L1 槽数/4)；无硬上限时用 maxBlocks。</summary>
+        internal static int ComputePreheatLimit(long l1HardCapBytes, int blockSize, int maxBlocks = 1 << 20)
+        {
+            if (l1HardCapBytes <= 0 || blockSize <= 0) return maxBlocks;
+            long slots = l1HardCapBytes / blockSize;
+            return (int)Math.Max(1, Math.Min(maxBlocks, slots / 4));
+        }
+
         /// <summary>启动：建缓存 → 建 LUN 后端 → 起 target。它不碰块源的打开与关闭</summary>
         private EngineResult RunWithSource(IBlockSource source, BlockSourceInfo info)
         {
@@ -490,23 +498,32 @@ namespace FlyDisk.Engine
                 throw;
             }
             // 候选必须在 target 接受命令之前收集：SsdCacheService 直接读槽数组，不是线程安全的。
+            const int MaxPreheatBlocks = 1 << 20;
+            int l1SlotCap = ComputePreheatLimit(_cache.L1HardCapBytes, geometry.BlockSize, MaxPreheatBlocks);
             _preheatBlocks = policy.PreheatEnabled ? _cache.CollectPreheatCandidates(2) : Array.Empty<long>();
             if (policy.PreheatEnabled && _preheatBlocks.Length == 0)
             {
-                // 新 L2 常见“第一遍顺序写满、还没有第二次命中”，freq≥2 会是 0；此时退化为
-                // 全部已填充的 L2 块（freq≥0），否则 W5 在最需要的首次加速场景永远不启动。
-                _preheatBlocks = _cache.CollectPreheatCandidates(0);
-                if (_preheatBlocks.Length > 0)
+                // W8.2-10（C-1）：优先退到 freq≥1；仍为空才考虑全部块，且上限按 L1 容量的 1/4，
+                // 避免新 L2 把上百万块顺序灌进 L1、把真正的热块全挤掉。
+                _preheatBlocks = _cache.CollectPreheatCandidates(1);
+                if (_preheatBlocks.Length == 0)
                 {
-                    LogService.DebugFile($"预热：没有 freq≥2 的候选，退化为全部 L2 块（{_preheatBlocks.Length} 块）");
+                    _preheatBlocks = _cache.CollectPreheatCandidates(0);
+                    if (_preheatBlocks.Length > 0)
+                    {
+                        LogService.DebugFile(
+                            $"预热：没有 freq≥2/1 的候选，退化为全部已填充块（按 L1 容量截断上限 {l1SlotCap} 块）");
+                    }
+                }
+                else
+                {
+                    LogService.DebugFile($"预热：没有 freq≥2 的候选，优先使用 freq≥1 的 {_preheatBlocks.Length} 块");
                 }
             }
-            // 只预热 L1 能装下的量级；按 LBA 取前 1M 块（4K 块约 4 GB），避免 8M 块拖太久。
-            const int MaxPreheatBlocks = 1 << 20;
-            if (_preheatBlocks.Length > MaxPreheatBlocks)
+            if (_preheatBlocks.Length > l1SlotCap)
             {
-                Array.Resize(ref _preheatBlocks, MaxPreheatBlocks);
-                LogService.DebugFile($"预热：候选超过 {MaxPreheatBlocks} 块，按 LBA 截断");
+                Array.Resize(ref _preheatBlocks, l1SlotCap);
+                LogService.DebugFile($"预热：候选超过上限 {l1SlotCap} 块（L1 容量的 1/4），按 LBA 截断");
             }
 
             // W6-2（P3）：极速模式写回时向 Windows 报告 WCE=1；安全模式仍是写透传（WCE=0）。
@@ -717,7 +734,7 @@ namespace FlyDisk.Engine
             int[] cloneDisks = _cloneDiskNumbers.ToArray();
             if (cloneDisks.Length == 0)
             {
-                // 手动挂载模式下用户可能根本没连上来；远程形态没有本地克隆盘。两种都没有文件系统缓存可丢。
+                // 手动挂载模式下用户可能根本没连上来；没有克隆盘时也没有文件系统缓存可丢。
                 return true;
             }
 
@@ -1119,7 +1136,7 @@ namespace FlyDisk.Engine
             _disk = null;
             _cache = null;
 
-            // 远程形态：**这里不碰块源**——"停止加速"只结束 iSCSI 这一层，配对与连接必须保留。
+            // 历史：远程形态已下线；这里不碰块源，只结束 iSCSI 这一层。
             _sourceInfo = null;
             _device = null;
             _cloneDiskNumbers.Clear();
@@ -1456,6 +1473,10 @@ namespace FlyDisk.Engine
                 ReadAroundBlocks = _config.RuntimePolicy?.ReadAroundBlocks ?? 0,
                 TargetIqn = _config.TargetIqn,
                 ListenEndpoint = ListenEndpoint,
+                ParallelTargetActive = _targetShim != null,
+                ParallelWorkersEffective = _targetShim != null
+                    ? Math.Clamp(_config.ParallelWorkers, 1, 16)
+                    : 1,
                 ReadCommandsTotal = _disk?.ReadCommandsTotal ?? 0,
                 ReadSectorsTotal = _disk?.ReadSectorsTotal ?? 0,
                 ReadFullHitCommandsTotal = _disk?.ReadFullHitCommandsTotal ?? 0,
@@ -1498,7 +1519,7 @@ namespace FlyDisk.Engine
             try
             {
                 PhysicalDiskHandle? device = _device;
-                if (device == null) return;   // 远程形态或未运行：没有源盘可复核
+                if (device == null) return;   // 未运行：没有源盘可复核
                 if (!device.TryGetCurrentAttributes(out bool offline, out bool readOnly)) return;
                 if (_lastSourceOffline == offline && _lastSourceReadOnly == readOnly) return;
 
@@ -1521,7 +1542,7 @@ namespace FlyDisk.Engine
 
         #region 双写守卫（W3）
 
-        /// <summary>写路径是否已冻结（只对本地源盘；远程形态没有本地双写问题）。</summary>
+        /// <summary>写路径是否已冻结（只对本地源盘；未运行时没有本地双写问题）。</summary>
         public bool SourceGuardFaulted => _disk?.WritesBlocked ?? false;
 
         /// <summary>冻结原因（已本地化）；未冻结时为 null。</summary>
@@ -1529,7 +1550,7 @@ namespace FlyDisk.Engine
 
         private void StartSourceGuard()
         {
-            if (_device == null) return;   // 远程形态没有本地源盘
+            if (_device == null) return;   // 未运行：没有本地源盘
             StopSourceGuard();
             _sourceGuardEnabled = true;
             _sourceGuardTimer = new System.Threading.Timer(_ => CheckSourceGuard(), null,

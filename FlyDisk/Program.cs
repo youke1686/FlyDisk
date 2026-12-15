@@ -173,7 +173,13 @@ namespace FlyDisk
                     details += Locale.T("main.msg.factoryResetState", StateService.LastResetReason);
                 }
                 Dialogs.Notice(null, Locale.T("dialog.factoryReset"),
-                    Locale.T("main.msg.factoryReset", details.TrimEnd()));
+                   Locale.T("main.msg.factoryReset", details.TrimEnd()));
+            }
+            else if (ConfigService.LastMigrationNotice.Length > 0)
+            {
+                LogService.DebugFile(ConfigService.LastMigrationNotice);
+                Dialogs.Notice(null, Locale.T("dialog.configUpgraded"),
+                    Locale.T("main.msg.configUpgraded"));
             }
 
             // 首次打开：使用前风险确认。只有「同意并继续」才进入主界面；

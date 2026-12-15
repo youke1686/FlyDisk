@@ -136,7 +136,7 @@ namespace FlyDisk.Models
         /// <summary>
         /// 按「该盘配置的 L2 条目」推导几何：
         /// L2 启用且条目里写了扇区数 ⇒ 用它；否则（无条目 / 停用 / 未设置）⇒ 最小块。
-        /// 身份串为空（远程形态）时一律按最小块。
+        /// 身份串为空（未解析）时一律按最小块。
         /// </summary>
         public static BlockGeometry ForDisk(DiskConfig config, string? diskIdentity, int bytesPerSector, long sizeBytes)
         {

@@ -78,17 +78,6 @@ namespace FlyDisk.Models
         /// <summary>上次「启动加速」里选中的**全部**盘身份串（只用于预选）</summary>
         public List<string> LastAcceleratedDiskIdentities { get; set; } = new();
 
-        // ===== 旧版单盘 L2 配置（不再受支持，仅远程形态兜底）=====
-
-        /// <summary>【旧版】是否启用 SSD 二级缓存（仅远程形态兜底）</summary>
-        public bool EnableSsdCache { get; set; }
-
-        /// <summary>【旧版】L2 缓存目录（仅远程形态兜底）</summary>
-        public string SsdCachePath { get; set; } = string.Empty;
-
-        /// <summary>【旧版】L2 容器容量上限（仅远程形态兜底）</summary>
-        public long SsdCacheMaxBytes { get; set; } = L2DiskConfig.DefaultMaxBytes;
-
         // ===== 每盘派生快照 =====
 
         /// <summary>按 <see cref="L2DiskSnapshot.DiskIdentity"/> 匹配的派生快照</summary>

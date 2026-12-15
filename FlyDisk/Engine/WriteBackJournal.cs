@@ -136,7 +136,8 @@ namespace FlyDisk.Engine
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("FDWB");
 
         /// <summary>单条记录上限（防止坏头导致一次性分配过大）。</summary>
-        public const int MaxRecordBytes = 256 * 1024 * 1024;
+        /// <summary>W8.2-10（C-3）：单条记录硬上限 8 MiB（超限视为日志终点，防重放超大分配）。</summary>
+        public const int MaxRecordBytes = 8 * 1024 * 1024;
 
         /// <summary>日志文件软上限；超过时先刷源盘、截断日志，再继续追加。</summary>
         public const long MaxJournalBytes = 256L * 1024 * 1024;
@@ -557,7 +558,7 @@ namespace FlyDisk.Engine
             if (blocks.Count > int.MaxValue / Math.Max(1, _blockSize)) throw new IOException("写回日志记录过大");
 
             long dataLength = (long)blocks.Count * _blockSize;
-            if (dataLength > MaxRecordBytes) throw new IOException("写回日志单条记录超过 256 MiB");
+            if (dataLength > MaxRecordBytes) throw new IOException("写回日志单条记录超过 8 MiB");
 
             long firstBlock = blocks[0].BlockIndex;
             for (int i = 0; i < blocks.Count; i++)

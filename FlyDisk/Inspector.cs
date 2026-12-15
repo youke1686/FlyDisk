@@ -282,7 +282,7 @@ namespace FlyDisk
             BlockSourceInfo? info = engine.SourceInfo;
             if (engine.LocalDiskNumber < 0 || info == null)
             {
-                // 本地形态不会走到这里（会话一定有盘号）；留个不含远程文案的兜底
+            // 会话一定有盘号；这里保留不含旧形态文案的兜底
                 return info?.Model ?? string.Empty;
             }
 
@@ -656,6 +656,9 @@ namespace FlyDisk
                     StatText.Num(s.BytesPerSector), StatText.Num(s.SectorsPerBlock))));
             sb.AppendLine(StatText.Line(Locale.T("insp.f.endpoint"),
                 Locale.T("insp.v.endpoint", s.ListenEndpoint, s.TargetIqn)));
+            sb.AppendLine(StatText.Line(Locale.T("insp.f.targetPath"),
+                Locale.T(s.ParallelTargetActive ? "insp.v.targetPathParallel" : "insp.v.targetPathLibrary",
+                    StatText.Num(s.ParallelTargetActive ? s.ParallelWorkersEffective : 1))));
             sb.AppendLine(StatText.Line(Locale.T("insp.f.bootState"),
                 Locale.T(s.DeviceWasOffline ? "insp.w.wasOffline" : "insp.w.wasOnline")));
 

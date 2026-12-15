@@ -31,7 +31,6 @@ namespace FlyDisk
     ///
     /// 五种用法共用这一个对话框（**按"模式"分，而不是各写一个**）：
     /// - **本地选盘**：列本机物理盘（不能加速的直接标注并禁止选择）；
-    /// - **远程选盘**：列**对端磁盘**（配对成功后由对端现取一份最新的清单）；
     /// - **「校验 L2」选盘**：本地形态，选要校验哪块盘；
     /// - **「重新联机源盘」**：本地形态 + <c>offlineOnly: true</c>，只列脱机盘（见 后续待办.md 第十二节）；
     /// - **多选**：本地形态 + 多选构造，列表换成带复选框的 <c>CheckedListBox</c>，**勾选**多块盘
@@ -96,7 +95,7 @@ namespace FlyDisk
         /// </summary>
         private readonly HashSet<int> _pageFileDiskNumbers = new();
 
-        /// <summary>列表为空时的文案键（远程形态与"只列脱机盘"各有各的空态说法）</summary>
+        /// <summary>列表为空时的文案键（按过滤条件给不同空态说法）</summary>
         private string _emptyTextKey = "selectDisk.noDisks";
 
         /// <summary>单选用普通列表；多选（「启动加速」）用带复选框的列表（见 <see cref="_checkedList"/>）</summary>
@@ -280,7 +279,7 @@ namespace FlyDisk
 
         private static int EntryRank(Entry entry)
         {
-            if (entry.Local == null) return 3;                 // 远程形态不参与本地排序
+                    if (entry.Local == null) return 3;                 // 无本地快照条目不参与本地排序
             if (!entry.Local.IsOnline) return 2;               // 脱机沉底
             return entry.Local.DriveLetters.Count > 0 ? 0 : 1; // 有盘符的排最前
         }

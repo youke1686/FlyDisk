@@ -308,6 +308,8 @@ namespace FlyDisk.Engine
 
         /// <summary>统计信息</summary>
         public long TotalCacheSize => Interlocked.Read(ref _totalSlots) * _blockSize;
+        /// <summary>L1 硬上限字节数（0 = 只按水位，不设硬上限）。</summary>
+        public long L1HardCapBytes => _l1MaxBytes;
         public long UsedSlots => Interlocked.Read(ref _usedSlots);
         public long FreeSlots => Interlocked.Read(ref _totalSlots) - Interlocked.Read(ref _usedSlots);
         public long CachedBlocks => Interlocked.Read(ref _cachedBlocks);

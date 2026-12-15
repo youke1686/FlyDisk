@@ -336,7 +336,7 @@ namespace FlyDisk
             else if (!row.HasL2)
             {
                 row.Status.Text = Locale.T("mode.note.noL2");
-                row.Status.ForeColor = p.WarningText;
+                row.Status.ForeColor = p.DangerForeground;
             }
             else if (tier == ModeTier.SpeedProtected)
             {

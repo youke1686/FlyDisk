@@ -116,12 +116,12 @@ namespace FlyDisk.Models
 
         /// <summary>
         /// **运行期**块几何（不落盘）。由 `Form1.BuildSessionConfig` 按"该盘的 L2 条目 + 源盘扇区"算好后
-        /// 随会话副本一起交给引擎与启动前预检；远程形态由引擎按最小块自行推导，可能为 null。
+        /// 随会话副本一起交给引擎与启动前预检；无法推导时由引擎按最小块自行兜底，可能为 null。
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public BlockGeometry? RuntimeGeometry { get; set; }
 
-        /// <summary>运行期：本次会话是否使用 L2（由每盘 L2 条目 / 远程旧字段解析后填入）</summary>
+        /// <summary>运行期：本次会话是否使用 L2（由 Form1 按每盘 L2 条目解析后填入）</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public bool EnableSsdCache { get; set; }
 
@@ -136,7 +136,7 @@ namespace FlyDisk.Models
         /// <summary>
         /// **运行期**：本次会话的模式策略（不落盘）。由 `Form1.BuildSessionConfig` 在会话创建时
         /// 按该盘的 `DiskModes` 条目解析一次；P0-PR1 只用于诊断日志，PR2 起才由引擎消费。
-        /// 远程形态固定为安全模式，不会为 null。
+        /// 无策略时由引擎回落安全模式。
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public CachePolicy? RuntimePolicy { get; set; }
@@ -208,14 +208,15 @@ namespace FlyDisk.Models
         /// <summary>
         /// **隐藏开关（W8.1）**：是否启用并行 target 外壳 <c>ScsiParallelTarget</c>。
         ///
-        /// 默认 false ⇒ 命令队列仍由库的 <c>SCSITarget</c> 管（单 worker、与 W7 及以前逐行一致）。
-        /// 打开后走 FlyDisk 自己的外壳：**P0 阶段仍是单 worker + 严格 FIFO，读写行为不变**，
-        /// 只额外记录"排队等了多久 / 执行花了多久"，用来把端到端时延拆成"运输 / 排队 / 执行"三段。
+        /// W8.2-8（B-9）：默认 **true**（旧 config.json 缺该字段时也按 true 解析）。
+        /// false ⇒ 回退到库的 <c>SCSITarget</c>（单 worker、与 W7 及以前逐行一致）。
+        /// true ⇒ 走 FlyDisk 自己的外壳：读 N worker / 写 1 worker 严格 FIFO / 其余 1 worker，
+        /// FLUSH 不进队列并等待写栅栏。
         ///
         /// 界面不提供入口，只能手改 config.json（与 <see cref="AllowRiskBypass"/> 同一口径）；
-        /// 会话启动时读一次，运行中改不生效。P1 起这条开关还会同时打开"读路径出锁 + 源盘并发 I/O"。
+        /// 会话启动时读一次，运行中改不生效。
         /// </summary>
-        public bool ParallelTarget { get; set; }
+        public bool ParallelTarget { get; set; } = true;
 
         /// <summary>
         /// 【W8.1】读 worker 数（仅 <see cref="ParallelTarget"/> 打开时生效，夹到 [1, 16]）。

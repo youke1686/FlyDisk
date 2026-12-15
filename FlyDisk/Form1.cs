@@ -1436,6 +1436,9 @@ namespace FlyDisk
             // W4：L2 元数据常驻内存预算（槽数组 + 主索引 + ghost）；极端配置在分配大数组前拒绝。
             if (!ValidateL2MemoryForStart(picked)) return;
 
+            // W8.2-10（B-2）：无掉电保护的极速模式（无 L2 或未选「极速·断电保护」）必须红字强确认。
+            if (!ConfirmSpeedWithoutProtection(picked)) return;
+
             // **脱机之前**先逐盘查占用：占用状态下脱机有概率失败（见 docs/启动前占用检查_设计与施工计划.md）。
             // 用户终止时任何盘都还没被脱机，系统状态一点没动。
             if (!ConfirmOccupancyBeforeStart(picked)) return;
@@ -1514,6 +1517,47 @@ namespace FlyDisk
         /// 原本就脱机的盘**跳过**：它没有挂载卷可定位，别人也打不开它上面的文件。
         /// 返回 false = 用户终止，调用方直接放弃本次启动（此刻没有任何盘被脱机）。
         /// </summary>
+        /// <summary>
+        /// W8.2-10（B-2）：极速写回若没有「极速·断电保护」（无可用 L2，或模式档位是极速而非保护），
+        /// 写命令只在 RAM 里，两次刷新之间断电/蓝屏/强杀会丢窗口内已确认写。保留该模式但必须红字强确认。
+        /// </summary>
+        private bool ConfirmSpeedWithoutProtection(IReadOnlyList<PhysicalDiskInfo> picked)
+        {
+            var unprotected = new List<string>();
+            foreach (PhysicalDiskInfo disk in picked)
+            {
+                string identity = PhysicalDiskHandle.DescribeIdentity(disk);
+                DiskModeConfig? entry = DiskModeConfig.Find(_config.DiskModes, identity);
+                if (entry == null || entry.Resolve() != CacheMode.Speed) continue;
+
+                L2DiskConfig? l2 = L2DiskConfig.Find(_config.L2Disks, identity);
+                bool hasUsableL2 = l2 != null && l2.Enabled &&
+                                   !string.IsNullOrWhiteSpace(l2.CacheVolume) && l2.MaxBytes > 0;
+                bool protectedTier = entry.JournalEnabled && hasUsableL2;
+                if (protectedTier) continue;
+
+                string reason = hasUsableL2
+                    ? Locale.T("main.msg.speedNoProtectionNoJournal")
+                    : Locale.T("main.msg.speedNoProtectionNoL2");
+                unprotected.Add(Dialogs.DiskLine(DiskText.Full(disk), reason));
+            }
+            if (unprotected.Count == 0) return true;
+
+            bool proceed = Dialogs.ConfirmDanger(this,
+                Locale.T("dialog.speedNoProtection"),
+                Locale.T("main.msg.speedNoProtection", string.Join("\r\n", unprotected)));
+            if (proceed)
+            {
+                Log(Locale.T("main.log.speedNoProtectionConfirmed",
+                    string.Join("；", unprotected)));
+            }
+            else
+            {
+                Log(Locale.T("main.log.speedNoProtectionCancelled"));
+            }
+            return proceed;
+        }
+
         private bool ConfirmOccupancyBeforeStart(IReadOnlyList<PhysicalDiskInfo> disks)
         {
             var checkable = new List<PhysicalDiskInfo>(disks.Count);

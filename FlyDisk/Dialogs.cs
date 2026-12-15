@@ -157,6 +157,20 @@ namespace FlyDisk
         }
 
         /// <summary>
+        /// W8.2-10（B-2）：红字强确认（危险配色、不设默认按钮、取消为最右保守项）。
+        /// 返回 true = 用户明确选择继续。
+        /// </summary>
+        public static bool ConfirmDanger(IWin32Window? owner, string title, string body)
+        {
+            using var form = new ChoiceForm(title, body,
+                new[] { Locale.T("dialog.continueAnyway"), Locale.T("dialog.cancel") }, danger: true);
+            form.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
+            if (owner != null) form.ShowDialog(owner);
+            else form.ShowDialog();
+            return form.ChosenIndex == 0;
+        }
+
+        /// <summary>
         /// 自绘的分支框。正文用只读文本框（可选中复制，长原因不会撑爆窗口），
         /// 按钮从右往左排：最右是"什么都不做"。
         /// </summary>
