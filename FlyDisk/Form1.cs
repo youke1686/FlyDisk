@@ -1617,6 +1617,19 @@ namespace FlyDisk
             engine.OnCloneDiskIssue += message => Log(message);
             // 预热开始 / 10% 进度 / 完成 / 取消：直接写主日志；状态栏另显示百分比。
             engine.OnPreheatStatus += message => Log(message);
+            // W8.2-5：写回等待超时导致健康降级（拒绝新写）时立即在主界面告警。
+            engine.OnWriteBackDegraded += message =>
+            {
+                Log(message);
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed) return;
+                        Dialogs.Fail(this, Locale.T("dialog.writebackDegraded"), message);
+                    }));
+                }
+            };
 
             // 双写守卫：引擎已在后台冻结写路径；这里负责把“立即停止加速”明确告诉用户。
             // 事件来自 2 秒守卫线程，必须切回 UI 线程再弹窗。

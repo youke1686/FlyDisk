@@ -94,6 +94,12 @@ namespace FlyDisk.Engine
         /// </summary>
         public event Action<string>? OnCloneDiskIssue;
 
+        /// <summary>W8.2-5：写回路径背压/排空等待超时导致健康降级（工作线程触发）。</summary>
+        public event Action<string>? OnWriteBackDegraded;
+
+        /// <summary>当前会话写回路径是否已降级（拒绝新写）。</summary>
+        public bool WriteBackDegraded => _disk?.WriteBackDegraded == true;
+
         /// <summary>
         /// 运行期双写守卫触发（源盘被系统联机 / 同签名盘同时在线）时抛已本地化的说明。
         /// **写路径已经被冻结**；UI 收到后必须把"立即停止加速"明确告诉用户。
@@ -474,6 +480,7 @@ namespace FlyDisk.Engine
             {
                 _disk = new CachedPhysicalDisk(source, _cache, geometry.BlockSize, policy, journalPath,
                     parallelSourceIo, identityHash, _journalReplayedBlocks, _journalDirtyLedgerRequired);
+                _disk.OnWriteBackDegraded += reason => OnWriteBackDegraded?.Invoke(reason);
             }
             catch
             {

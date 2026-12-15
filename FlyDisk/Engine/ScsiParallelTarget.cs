@@ -175,6 +175,22 @@ namespace FlyDisk.Engine
             }
         }
 
+        /// <summary>WRITE(6/10/12/16) 的 CDB 首字节（A-2a：读栅栏只由写推进）</summary>
+        private static bool IsWriteCommand(byte[] commandBytes)
+        {
+            if (commandBytes == null || commandBytes.Length == 0) return false;
+            switch (commandBytes[0])
+            {
+                case 0x0A: // WRITE(6)
+                case 0x2A: // WRITE(10)
+                case 0xAA: // WRITE(12)
+                case 0x8A: // WRITE(16)
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>
         /// 入队（由接收线程调用——**单线程**，所以这里的顺序就是 CmdSN 顺序）。
         /// 读与"其余"分流；读要记住自己前面排了几条非读命令，执行前等它们完成。
@@ -202,7 +218,8 @@ namespace FlyDisk.Engine
             }
             else
             {
-                Interlocked.Increment(ref _writesEnqueued);
+                // A-2a：栅栏计数只由写推进（控制命令以后搬到别的 worker 不会让读白等）
+                if (IsWriteCommand(commandBytes)) Interlocked.Increment(ref _writesEnqueued);
                 _serialQueue.Enqueue(item);
             }
         }
@@ -230,10 +247,13 @@ namespace FlyDisk.Engine
 
                 ExecuteOne(item);
 
-                lock (_writeGate)
+                if (IsWriteCommand(item.CommandBytes))
                 {
-                    _writesCompleted++;
-                    Monitor.PulseAll(_writeGate);
+                    lock (_writeGate)
+                    {
+                        _writesCompleted++;
+                        Monitor.PulseAll(_writeGate);
+                    }
                 }
             }
         }
