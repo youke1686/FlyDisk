@@ -15,7 +15,7 @@
 **当前状态（2026-12-15 更新）**
 
 - 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；`main` = `0590664`；发布 tag `v0.2.0-beta` = `0247aab`。
-- 静态测试 **412/412 通过**（2026-12-15，W8.2-1/2/3/5 落地后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
+- 静态测试 **435/435 通过**（2026-12-15，W8.2-1/2/3/5/6 落地后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
 - **界面重构（2026-12-09，7 项需求）已落地**：左导航 + 右内容区、主页双信息区 + 硬盘温度/状态卡片、机械硬盘小知识、
@@ -24,8 +24,8 @@
 - **当前施工（2026-12-15 起）**：按 `D:\机械增压\FlyDisk_下一步工作清单与方案.md`（2026-12-15 评审修订版）执行 **W8.2 数据安全收口**，
   施工清单 `docs/数据安全收口_施工清单_20261214.md` 已同步修订：A-1 改 fail-closed（非空日志默认 T6 强警告）、新增 W8.2-3 L2 可信收紧、
   A-2a 背压有界（默认 30 s）、B-3/B-4 前移到 B-9 之前并补进程强杀恢复、故障注入为跨批强制项。
-  进度：**W8.2-1 A-1 / W8.2-2 A-5+C-2 / W8.2-3 L2 可信收紧 / W8.2-5 A-2a 已落地（2026-12-15，412/412）**；W8.2-0 真机预验证（A-3 锁卷四项 / A-1/A-5 复现 / 强杀基线）待真机；
-  下一步 **W8.2-6 A-4/A-2b**（故障注入 drain/三层命令/范围栅栏）与 **W8.2-4 A-3/B-1/C-6**（锁卷，必须先过 W8.2-0 锁卷四条真机，否则不开工）；
+  进度：**W8.2-1 A-1 / W8.2-2 A-5+C-2 / W8.2-3 L2 可信收紧 / W8.2-5 A-2a / W8.2-6 A-4+A-2b 已落地（2026-12-15，435/435）**；W8.2-0 真机预验证（A-3 锁卷四项 / A-1/A-5 复现 / 强杀基线）待真机；
+  下一步 **W8.2-7 B-3/B-4 + 进程强杀恢复** 与 **W8.2-4 A-3/B-1/C-6**（锁卷，必须先过 W8.2-0 锁卷四条真机，否则不开工）；
   之后其余批次；**多会话 iSCSI 不再默认接续，须先过 Gate A**。
   理由：写回 / 日志 / 停止链上有 5 条"已确认写可能丢"的路径，多会话会成倍放大。
   2026-12-15 合并前的 UI 动画/调度改动已单独提交 `47353c3`（构建 0 错误、298/298），不混入 W8.2 提交。
@@ -153,6 +153,7 @@
   重联入口（Form1 / ReonlinePage / `TryReonlineDisk`）对非空日志默认拒绝 + 强警告 + 二次确认逃生口；重放/忽略后强制脏账本并暴露 `JournalReplayedBlocks`。
   **W8.2-2（A-5/C-2，已落地 2026-12-15）**：`Append` 失败只截回本次记录起点并 Flush(true)，保留此前已确认记录；截断失败关闭流、保留文件、置故障态拒新写；`Reset` 返回 bool + 失败原因，失败置故障态保留旧日志；`CachedPhysicalDisk` 日志超软上限且缓冲空时强制 Reset 并检查返回值；测试钩子 `WriteBackJournal.StreamFaultHook` / `SoftLimitOverrideBytes` 仅内部测试用。
   **W8.2-5（A-2a，已落地 2026-12-15）**：源写只保留 `WriteBatchToSource`（锁内同步刷 `WriteBatchLocked`/`FlushBatchLocked` 已删除）；写流程为锁外等待/预留日志容量 → 准备整块 → `_journalLock` 内 `Append+Flush(true)`（fsync 不持 `_ioLock`）→ 入缓冲表；日志 80% 高水位唤醒搬运工、100% 有界背压（默认 30 s，覆盖仅测试用），超时 IOException + 健康降级（拒绝新写、`OnWriteBackDegraded` 告警、已确认写保留可 drain）；有日志 FLUSH/FUA 直接成功，无日志等搬运工排空，`FlushRange` 转发 `Flush`；读栅栏只由 WRITE 命令推进。
+  **W8.2-6（A-4/A-2b，已落地 2026-12-15）**：`DrainWrites` 返回 `DrainResult`（超时默认 60 s 可配置，`DrainTimeoutMs`；连续失败 3 次/超时返回 Incomplete，可再次调用继续等待）；双写冻结放弃剩余脏块（GuardFrozen、不写源盘）；停止时可交互选择继续等待/强制停止（放弃并落脏账本）/取消停止（不放弃数据继续等待）；停止结果经 `EngineResult.Drain` 带出，主界面 T1/T2 告知 + `state.json` 审计 `LastDropped*`；`ScsiParallelTarget` 改为读 N/写 1（严格 FIFO）/其余 1，FLUSH 不进队列并等待写栅栏，写按 [firstLba,lastLba] 登记 writeSeq，读只依赖重叠在途最大写序号并退回队尾短等（依赖只算一次）。
   **性能口径（2026-12-07 修复）**：日志文件**绝不能用 `FileOptions.WriteThrough` 打开**——它按单次 `Write` 生效，逐块写 = 每 4 KiB 一次同步设备写，1 MiB 记录要 250 ms（4 MB/s 封顶，真机 CDM SEQ 写 3.3 MB/s 的根因）。现为“多次 Write + 一条记录一次 `Flush(true)`”，确认仍在 fsync 之后，耐久性不变；实测 1 MiB 记录 5.5 ms（190 MB/s）。见 `docs/W6-3_写回日志性能修复_记录.md`。
 
 ### 2.5 远程形态（**已下线**，2026-12-08）
@@ -278,7 +279,7 @@ D:\机械增压\FlyDisk\
   `dotnet build "D:\机械增压\FlyDisk\FlyDisk\FlyDisk.csproj" -c Debug -o "D:\机械增压\_build\UI" --nologo`
 - 测试：
   `dotnet build "D:\机械增压\_测试\UI\UI.Tests.csproj" -c Debug -o "D:\机械增压\_build\UITests" --nologo`
-  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **412/412**（2026-12-15 W8.2-1/2/3/5 后；新增 A-1 57 项、A-5/C-2 18 项、L2 可信 11 项、A-2a 24 项等），以最新 RESULT 为准；
+  然后运行 `D:\机械增压\_build\UITests\FlyDisk.UI.Tests.exe`；当前为 **435/435**（2026-12-15 W8.2-1/2/3/5/6 后；新增 A-1 57 项、A-5/C-2 18 项、L2 可信 11 项、A-2a 24 项、A-4/A-2b 23 项等），以最新 RESULT 为准；
   唯一失败项「缓冲排空后快路恢复」在系统内存 > 95% 时必现（L1 被水位保护关闭），空闲时复跑即过。
   界面截图：`FlyDisk.UI.Tests.exe --shots` 会把主窗口各页与三个工具窗截图写到 `_build\UITests\shots\`。
 - 基准：`w81_bench.ps1 -Drive <盘符> -SizeMB 64 -Tag hit-on`（diskspd QD 扫描，结果落 `docs/测试报告/W8.1`）。
