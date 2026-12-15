@@ -133,6 +133,7 @@ namespace FlyDisk.Engine
         private ISCSIServer? _server;
         // W8.1：并行外壳（ParallelTarget=true 时才创建；停止时用它把时延分解写进日志）
         private ScsiParallelTarget? _targetShim;
+        private VirtualSCSITarget? _virtualTarget;
         private readonly object _lifecycleLock = new();
         private int _cleanupPending;
 
@@ -515,6 +516,7 @@ namespace FlyDisk.Engine
             bool writeBack = _config.RuntimePolicy?.Write == WritePolicy.Deferred;
             VirtualSCSITarget virtualTarget = new VirtualSCSITarget(new List<Disk> { _disk });
             virtualTarget.WriteCacheEnabled = writeBack;
+            _virtualTarget = virtualTarget;
 
             // W8.1：并行外壳默认关闭。P0 阶段它与库的 SCSITarget 同构（单 worker、严格 FIFO），
             // 只多记"排队等了多久 / 执行花了多久"；命令类型分流、读路径出锁都留给 P1/P2。
@@ -545,7 +547,7 @@ namespace FlyDisk.Engine
 
             // 基线必须在 listen **之前**取：手动挂载是用户点了 iSCSI 发起程序就可能立刻连上的，
             // 若在 Start 之后再扫描，极短窗口内的登录会看到 _manualDisksBeforeMount == null 而漏检。
-            HashSet<int> disksBeforeMount = ScanProbedDiskNumbers();
+            HashSet<int> disksBeforeMount = CaptureDisksBeforeMount(info);
 
             server.Start(new IPEndPoint(IPAddress.Parse(_config.ListenAddress), _config.ListenPort));
 
@@ -1070,6 +1072,25 @@ namespace FlyDisk.Engine
             // 放在这里：target 已停、不会再有新命令，而 _disk 还没 Close、计数仍然有效。
             LogParallelSummary();
 
+            // W8.2-7（B-4）：先停并行外壳并 Join worker，再停内层 SCSITarget worker，最后才关 LUN 后端；
+            // 原库 SCSITarget 的后台线程没有 Stop/Dispose，VirtualSCSITarget 也从未收尾 ⇒ 每次会话泄漏线程。
+            try
+            {
+                _targetShim?.Stop();
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"停止并行 SCSI 外壳时出错（继续收尾）：{ex.Message}");
+            }
+            try
+            {
+                _virtualTarget?.Stop();
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"停止内层 VirtualSCSITarget 时出错（继续收尾）：{ex.Message}");
+            }
+
             // ② 立刻关上 LUN 后端：库里 target 的命令队列**没有排空手段**，队列尾巴上的命令会在
             //    下面几步（关句柄、写账本）之后才被执行。让它们撞上"目标已停止"的 IO 错误，
             //    比让它们碰到已释放的句柄（ObjectDisposedException 会把工作线程带走）安全得多。
@@ -1094,6 +1115,7 @@ namespace FlyDisk.Engine
             _server = null;
             _target = null;
             _targetShim = null;
+            _virtualTarget = null;
             _disk = null;
             _cache = null;
 
@@ -1743,6 +1765,59 @@ namespace FlyDisk.Engine
         private const int CloneDiskPollMs = 250;
 
         /// <summary>
+        /// W8.2-7：登录前采集系统视野基线；若发现与源盘同身份、且不是源盘号的“残留克隆盘”
+        /// （上次强杀的克隆盘在登录前就已在系统里），先再清一次残留会话并等待其消失；
+        /// 仍残留则拒绝启动，避免 CheckCloneDisk 差集法把旧克隆盘漏掉。
+        /// </summary>
+        private HashSet<int> CaptureDisksBeforeMount(BlockSourceInfo sourceInfo)
+        {
+            List<PhysicalDiskInfo> baseline = ScanProbedDisks();
+            int sourceDiskNumber = _device?.DiskNumber ?? -1;
+            List<PhysicalDiskInfo> stale = baseline.FindAll(d => SameDiskIdentity(d, sourceInfo, sourceDiskNumber));
+            if (stale.Count > 0)
+            {
+                string names = string.Join("、", stale.ConvertAll(d => $"磁盘 {d.DiskNumber}（{d.Model}）"));
+                LogService.DebugFile($"启动前发现疑似上次强杀残留的克隆盘：{names}；再次执行残留清理并等待其消失");
+                IscsiInitiator.CleanupStale(_config.TargetIqn, _config.ListenAddress, _config.ListenPort);
+                long deadline = Environment.TickCount64 + 5000;
+                do
+                {
+                    Thread.Sleep(200);
+                    baseline = ScanProbedDisks();
+                    stale = baseline.FindAll(d => SameDiskIdentity(d, sourceInfo, sourceDiskNumber));
+                }
+                while (stale.Count > 0 && Environment.TickCount64 < deadline);
+
+                if (stale.Count > 0)
+                {
+                    string remain = string.Join("、", stale.ConvertAll(d => $"磁盘 {d.DiskNumber}"));
+                    LogService.DebugFile($"启动前残留克隆盘未能自动清除：{remain}");
+                    throw new IscsiCloneCheckException(Locale.T("engine.start.staleCloneDisk", remain));
+                }
+                LogService.DebugFile("启动前残留克隆盘已清除，继续启动");
+            }
+
+            if (_device != null && _device.TryGetCurrentAttributes(out bool sourceOffline, out _) && !sourceOffline)
+            {
+                LogService.DebugFile("启动前复核：源盘不是脱机状态（后续克隆盘检查将拒绝自动联机）");
+            }
+            var numbers = new HashSet<int>();
+            foreach (PhysicalDiskInfo disk in baseline) numbers.Add(disk.DiskNumber);
+            return numbers;
+        }
+
+        /// <summary>W8.2-7：判断物理盘是否与源盘同一稳定身份（排除源盘自身盘号）</summary>
+        internal static bool SameDiskIdentity(PhysicalDiskInfo candidate, BlockSourceInfo source, int sourceDiskNumber)
+        {
+            if (candidate == null || source == null) return false;
+            if (sourceDiskNumber >= 0 && candidate.DiskNumber == sourceDiskNumber) return false;
+            if (candidate.SerialNumber.Length == 0 || source.SerialNumber.Length == 0) return false;
+            if (!string.Equals(candidate.SerialNumber, source.SerialNumber, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return string.Equals(candidate.Model, source.Model, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// 【克隆盘可见性检查】登录成功后盯住"系统视野里**新出现**的盘"。
         ///
         /// **会话级判据**：新出现的盘**至少 1 块**，且**每一块都 online 且非只读**才算通过；
@@ -1787,6 +1862,15 @@ namespace FlyDisk.Engine
                     string? problem = EvaluateAppearedDisks(appeared);
                     if (problem == null)
                     {
+                        // W8.2-7：通过前再次确认源盘仍是脱机状态，避免同签名源盘已被系统联机时继续放行
+                        if (_device == null ||
+                            !_device.TryGetCurrentAttributes(out bool sourceStillOffline, out _) ||
+                            !sourceStillOffline)
+                        {
+                            LogService.DebugFile(
+                                "克隆盘检查：源盘不是脱机状态（或属性读不到），拒绝通过克隆盘检查（防止同签名双写）");
+                            return Locale.T("engine.start.sourceNotOffline");
+                        }
                         // 记下克隆盘号：占用查询要靠它标注"(加速中)"，重新联机的守卫也要用它
                         _cloneDiskNumbers.Clear();
                         foreach (PhysicalDiskInfo disk in appeared) _cloneDiskNumbers.Add(disk.DiskNumber);

@@ -835,6 +835,8 @@
   "engine.preheat.failed": "预热中断（不影响读写）：{0}",
   "dialog.sourceGuard": "源盘被联机",
   "engine.start.cloneDiskNotAppeared": "自动登录成功，但加速盘的 iSCSI 克隆盘没有进入系统视野（可能被系统拒绝挂载）。",
+  "engine.start.staleCloneDisk": "发现上次异常退出残留的克隆盘（{0}），自动清理后仍存在，已拒绝启动；请重启系统或检查 iSCSI 会话后重试。",
+  "engine.start.sourceNotOffline": "源盘当前不是脱机状态，拒绝通过克隆盘检查（防止同签名双写）；请停止其他占用源盘的程序后重试。",
   "engine.start.noIdentity": "磁盘 {0}（{1}）没有序列号（无稳定身份）：无法可靠区分同型号设备、可能指错盘，不能作为加速目标。",
   "engine.start.noSsdPath": "启用了 SSD 二级缓存但没有配置缓存目录（config.json 的 SsdCachePath）。",
   "engine.start.cacheOnTarget": "L2 缓存目录（{0}）落在被加速的磁盘 {1} 上：缓存读写会和源数据抢同一块盘，而且该盘随后会被脱机、卷会消失。请换到另一块盘。",

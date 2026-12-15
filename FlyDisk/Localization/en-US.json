@@ -835,6 +835,8 @@
   "engine.preheat.failed": "Preheat interrupted (reads/writes unaffected): {0}",
   "dialog.sourceGuard": "Source disk brought online",
   "engine.start.cloneDiskNotAppeared": "Automatic login succeeded, but the iSCSI clone of the accelerated disk did not appear to the system (it may have been refused mounting).",
+  "engine.start.staleCloneDisk": "A stale clone disk from a previous abnormal exit ({0}) is still present after cleanup; startup is refused. Reboot or check iSCSI sessions and retry.",
+  "engine.start.sourceNotOffline": "The source disk is not offline; clone-disk check refused to pass (to prevent same-identity dual writes). Close programs using the source disk and retry.",
   "engine.start.noIdentity": "Disk {0} ({1}) has no serial number (no stable identity): disks of the same model cannot be told apart reliably and the wrong disk may be picked, so it cannot be the acceleration target.",
   "engine.start.noSsdPath": "SSD L2 cache is enabled but no cache directory is configured (SsdCachePath in config.json).",
   "engine.start.cacheOnTarget": "The L2 cache directory ({0}) is on the disk being accelerated ({1}): cache I/O would compete with source data on the same disk, and that disk will then be taken offline and its volume will disappear. Move it to another disk.",

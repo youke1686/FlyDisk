@@ -451,9 +451,12 @@ namespace FlyDisk.Engine
                 }
 
                 int loggedOut = 0;
+                var loggedOutSessions = new HashSet<string>(StringComparer.Ordinal);
                 foreach ((ISCSI_UNIQUE_SESSION_ID id, string target) in EnumerateSessions())
                 {
                     if (!IsKnownTargetName(target, iqn)) continue;
+                    string sessionKey = $"{id.AdapterUnique:X16}:{id.AdapterSpecific:X16}";
+                    if (!loggedOutSessions.Add(sessionKey)) continue;
 
                     ISCSI_UNIQUE_SESSION_ID sessionId = id;
                     uint rc = LogoutIScsiTarget(ref sessionId);
@@ -461,10 +464,21 @@ namespace FlyDisk.Engine
                     LogService.DebugFile($"iSCSI initiator: stale logout rc=0x{rc:X8}, target={target}");
                 }
 
-                ISCSI_TARGET_PORTALW portal = BuildPortal(address, port);
-                uint removeRc = RemoveIScsiSendTargetPortalW(null, ISCSI_ALL_INITIATOR_PORTS, ref portal);
+                // 多盘会话端口 = 配置端口 + 序号；一并清理所有可能残留的门户
+                string removeResults = string.Empty;
+                int portalsRemoved = 0;
+                for (int offset = 0; offset < 16; offset++)
+                {
+                    ISCSI_TARGET_PORTALW portal = BuildPortal(address, port + offset);
+                    uint removeRc = RemoveIScsiSendTargetPortalW(null, ISCSI_ALL_INITIATOR_PORTS, ref portal);
+                    if (removeRc == 0) portalsRemoved++;
+                    if (offset == 0 || removeRc == 0)
+                        removeResults += (removeResults.Length == 0 ? string.Empty : ",") +
+                                         $"{port + offset}:0x{removeRc:X8}";
+                }
                 LogService.DebugFile(
-                    $"iSCSI initiator: stale cleanup done, loggedOut={loggedOut}, removePortal rc=0x{removeRc:X8}");
+                    $"iSCSI initiator: stale cleanup done, loggedOut={loggedOut}, portalsRemoved={portalsRemoved}, " +
+                    $"removePortal={removeResults}");
             }
             catch (Exception ex)
             {
@@ -523,8 +537,17 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>目标名是否属于我们要清理的那个 IQN</summary>
-        private static bool IsKnownTargetName(string candidate, string iqn) =>
-            candidate.Length > 0 && string.Equals(candidate, iqn, StringComparison.OrdinalIgnoreCase);
+        /// <summary>
+        /// 目标名是否属于我们要清理的那个 IQN（含多盘会话的 <c>base-2</c>、<c>base-3</c> 后缀）。
+        /// </summary>
+        internal static bool IsKnownTargetName(string candidate, string iqn)
+        {
+            if (candidate.Length == 0 || string.IsNullOrWhiteSpace(iqn)) return false;
+            if (string.Equals(candidate, iqn, StringComparison.OrdinalIgnoreCase)) return true;
+            if (candidate.Length <= iqn.Length + 1) return false;
+            if (!candidate.StartsWith(iqn + "-", StringComparison.OrdinalIgnoreCase)) return false;
+            return int.TryParse(candidate.Substring(iqn.Length + 1), out int index) && index >= 2;
+        }
 
         private static string ReadUni(IntPtr p) =>
             p == IntPtr.Zero ? string.Empty : (Marshal.PtrToStringUni(p) ?? string.Empty);
