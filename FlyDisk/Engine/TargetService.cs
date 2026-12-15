@@ -608,9 +608,9 @@ namespace FlyDisk.Engine
         /// </param>
         /// <returns>成功返回 <see cref="EngineResult.Success"/>；被拒（例如还有别的 iSCSI 连接挂着）
         /// 返回 <see cref="EngineResult.Rejected"/>——**不再用异常表示"拒绝"**，好让调试器不被预期结果打断</returns>
-        public EngineResult Stop(bool verifyVolumes = true)
+        public EngineResult Stop(bool verifyVolumes = true, Func<DrainResult, int>? drainPrompt = null)
         {
-            lock (_lifecycleLock) return StopRunningCore(verifyVolumes);
+            lock (_lifecycleLock) return StopRunningCore(verifyVolumes, drainPrompt);
         }
 
         /// <summary>
@@ -632,7 +632,7 @@ namespace FlyDisk.Engine
             return false;
         }
 
-        private EngineResult StopRunningCore(bool verifyVolumes)
+        private EngineResult StopRunningCore(bool verifyVolumes, Func<DrainResult, int>? drainPrompt = null)
         {
             if (!IsRunning) return EngineResult.Success;
 
@@ -684,8 +684,8 @@ namespace FlyDisk.Engine
                     Locale.T("stop.fail.inflight"), connections, 0);
             }
 
-            StopCore(restoreDeviceState: false);
-            return EngineResult.Success;
+            DrainResult? drain = StopCore(restoreDeviceState: false, drainPrompt: drainPrompt);
+            return EngineResult.SuccessWithDrain(drain);
         }
 
         /// <summary>
@@ -913,7 +913,7 @@ namespace FlyDisk.Engine
 
             // 【W8.0】**强制停止一律落脏账本**：它跳过连接守卫与空闲预检，还可能丢下尚未写盘的缓存数据。
             // 即便某一瞬间"看着空闲"，也不能把 L2 标成可信——下次启动多校验一次，好过带着不确定性往上叠。
-            StopCore(restoreDeviceState: false, forceDirtyLedger: true);
+            DrainResult? drain = StopCore(restoreDeviceState: false, forceDirtyLedger: true);
 
             // ⑥ 登出 / 撤门户：尽力而为，放到后台，失败只落诊断日志（不阻塞停止返回）
             _ = System.Threading.Tasks.Task.Run(() =>
@@ -922,7 +922,7 @@ namespace FlyDisk.Engine
                 catch (Exception ex) { LogService.DebugFile($"强制停止：后台摘除 iSCSI 会话失败：{ex.Message}"); }
             });
 
-            return EngineResult.Success;
+            return EngineResult.SuccessWithDrain(drain);
         }
 
         /// <summary>
@@ -1045,7 +1045,8 @@ namespace FlyDisk.Engine
         /// true = **不问空闲与否，一律按脏账本提交**。目前只有两个调用方这么做：
         /// 强制停止（用户明知可能丢数据）、关机路径（克隆卷没刷干净）。
         /// </param>
-        private void StopCore(bool restoreDeviceState, bool forceDirtyLedger = false)
+        private DrainResult? StopCore(bool restoreDeviceState, bool forceDirtyLedger = false,
+            Func<DrainResult, int>? drainPrompt = null)
         {
             // ⓪ 自动挂载会话由调用方在进入 StopCore 之前摘除：
             //    StopRunningCore 会按 0s / 0.5s / 1s 重试 3 次，StopForShutdownCore 只试一次。
@@ -1111,14 +1112,17 @@ namespace FlyDisk.Engine
             bool journalReplayed = disk?.JournalNeedsDirtyLedger == true || _journalDirtyLedgerRequired;
             LedgerCommit commit = CloneVolumeStopGate.DecideStoppedLedger(
                 forceDirtyLedger, cache != null, idle, sourceFaulted, journalReplayed);
-            LastLedgerCommit = commit;
+            DrainResult? drainResult = null;
 
             // 写回（干净路径）：target 已停、在途命令已退出，先把脏块刷到源盘，再冻结 L2 / 落账本。
             // 这样账本包含最后一批 UpdateBlock，容器与索引仍一致；失败会保留脏块重试，绝不带脏块退出。
             if (idle)
             {
-                disk?.DrainWrites();
+                drainResult = DrainWritesWithPrompt(disk, drainPrompt);
+                if (drainResult != null && drainResult.DroppedBlocks > 0)
+                    commit = LedgerCommit.Dirty;
             }
+            LastLedgerCommit = commit;
 
             if (commit == LedgerCommit.Dirty)
             {
@@ -1128,7 +1132,9 @@ namespace FlyDisk.Engine
                         ? "停止：双写守卫已冻结写路径，本次账本标记为脏（下次启动要求校验）"
                         : journalReplayed
                             ? "停止：本次启动重放过写回日志，账本标记为脏（下次启动要求校验）"
-                            : "停止：在途命令 2 秒内未退出，本次账本将标记为脏（下次启动要求校验）");
+                            : drainResult != null && drainResult.DroppedBlocks > 0
+                                ? "停止：drain 放弃剩余脏块（超时/连续失败），本次账本标记为脏（下次启动要求校验）"
+                                : "停止：在途命令 2 秒内未退出，本次账本将标记为脏（下次启动要求校验）");
             }
 
             // ④a 提交账本：脏路径只写 index.bin，不碰容器
@@ -1161,7 +1167,7 @@ namespace FlyDisk.Engine
             }
 
             // 写回（脏路径）：账本已按脏提交，等所有在途命令真正退出后再刷；源盘数据仍必须写完。
-            if (!idle) disk?.DrainWrites();
+            if (!idle) drainResult = DrainWritesWithPrompt(disk, drainPrompt);
 
             // ④b 释放：关容器、清索引、归还 Slab
             try
@@ -1185,6 +1191,42 @@ namespace FlyDisk.Engine
             }
 
             Volatile.Write(ref _cleanupPending, 0);
+            return drainResult;
+        }
+
+        /// <summary>
+        /// W8.2-6（A-4）：执行写回 drain；超时/连续失败时让界面在 继续等待 / 强制停止 / 取消停止 里选择。
+        /// 没有界面回调的路径（强制停止/关机/启动失败清理）不能无限等，直接放弃剩余脏块并落脏账本。
+        /// </summary>
+        private static DrainResult? DrainWritesWithPrompt(CachedPhysicalDisk? disk,
+            Func<DrainResult, int>? drainPrompt)
+        {
+            if (disk == null) return null;
+            DrainResult result = disk.DrainWrites();
+            while (result.Incomplete)
+            {
+                if (drainPrompt == null)
+                {
+                    LogService.DebugFile(
+                        $"写回 drain 未完成（剩余 {result.RemainingBlocks} 块 / {result.RemainingBytes} 字节），" +
+                        "无可交互界面，按强制停止放弃剩余脏块（落脏账本）");
+                    result = disk.AbandonPendingWrites("drain 超时且无界面确认");
+                    break;
+                }
+
+                int choice = drainPrompt(result);
+                if (choice == 1)
+                {
+                    result = disk.AbandonPendingWrites("用户选择强制停止（放弃剩余脏块）");
+                    break;
+                }
+                // 0 = 继续等待；2 = 取消停止：target 已停无法恢复，按继续等待处理，绝不悄悄丢数据
+                LogService.DebugFile(choice == 2
+                    ? "写回 drain 未完成：用户选择取消停止（保持不丢数据，继续等待下一轮）"
+                    : "写回 drain 未完成：用户选择继续等待下一轮");
+                result = disk.DrainWrites();
+            }
+            return result;
         }
 
         /// <summary>
@@ -2087,13 +2129,15 @@ namespace FlyDisk.Engine
     public sealed class EngineResult
     {
         private EngineResult(EngineOutcome outcome, string message,
-            StopFailureKind failureKind = StopFailureKind.None, int connections = 0, uint logoutRc = 0)
+            StopFailureKind failureKind = StopFailureKind.None, int connections = 0, uint logoutRc = 0,
+            DrainResult? drain = null)
         {
             Outcome = outcome;
             Message = message;
             FailureKind = failureKind;
             Connections = connections;
             LogoutRc = logoutRc;
+            Drain = drain;
         }
 
         /// <summary>结果分类（决定 UI 走哪个分支）</summary>
@@ -2111,11 +2155,18 @@ namespace FlyDisk.Engine
         /// <summary>本程序自动挂载会话的登出返回码（0 = 成功或未尝试）</summary>
         public uint LogoutRc { get; }
 
+        /// <summary>W8.2-6：本次停止的写回 drain 结果（成功停止时可能有放弃/超时信息）。</summary>
+        public DrainResult? Drain { get; }
+
         /// <summary>是否成功</summary>
         public bool Ok => Outcome == EngineOutcome.Ok;
 
         /// <summary>成功（含"无需操作"）</summary>
         public static readonly EngineResult Success = new(EngineOutcome.Ok, string.Empty);
+
+        /// <summary>成功并携带 drain 结果（W8.2-6）</summary>
+        public static EngineResult SuccessWithDrain(DrainResult? drain) =>
+            drain == null ? Success : new EngineResult(EngineOutcome.Ok, string.Empty, drain: drain);
 
         /// <summary>被拒：直接提示用户</summary>
         public static EngineResult Reject(string message) => new(EngineOutcome.Rejected, message);

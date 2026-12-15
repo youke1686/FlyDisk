@@ -2626,7 +2626,27 @@ namespace FlyDisk
                     // 先说一句，免得用户以为按钮卡住了。
                     Log(Locale.T("main.log.stopChecking", DiskText.Short(session.Disk.DiskNumber)));
 
-                    EngineResult stopped = await Task.Run(() => session.Engine.Stop());
+                    Func<DrainResult, int>? drainPrompt = result =>
+                    {
+                        try
+                        {
+                            return (int)Invoke(new Func<int>(() =>
+                                Dialogs.Choose(this, Locale.T("stop.drain.title"),
+                                    Locale.T("stop.drain.body",
+                                        DiskText.Full(session.Disk, forceOffline: true),
+                                        result.RemainingBlocks,
+                                        ServiceConstants.FormatBytes(result.RemainingBytes)),
+                                    Locale.T("stop.drain.wait"),
+                                    Locale.T("stop.drain.force"),
+                                    Locale.T("stop.drain.cancel"))));
+                        }
+                        catch (Exception ex)
+                        {
+                            LogService.DebugFile($"停止 drain 提示失败（按继续等待处理）：{ex.Message}");
+                            return 0;
+                        }
+                    };
+                    EngineResult stopped = await Task.Run(() => session.Engine.Stop(true, drainPrompt));
                     if (!stopped.Ok)
                     {
                         // **每块失败盘各问一次**：能正常停的就正常停，用户还需要知道是哪块盘出了问题
@@ -2643,6 +2663,7 @@ namespace FlyDisk
                     }
 
                     stoppedCount++;
+                    ReportDrainResult(session, stopped.Drain);
                     if (session.Engine.LastStopFlushMs > 0)
                     {
                         Log(Locale.T("main.log.stopQuiet", DiskText.Short(session.Disk.DiskNumber),
@@ -2769,10 +2790,40 @@ namespace FlyDisk
                 return false;
             }
 
+            ReportDrainResult(session, forced.Drain);
             _sessions.Remove(session);
             Log(Locale.T("main.log.stopForced", DiskText.Full(session.Disk, forceOffline: true),
                 LedgerText(session.Engine.LastLedgerCommit)));
             return true;
+        }
+
+        /// <summary>
+        /// W8.2-6（A-4）：停止/强制停止后如果放弃了已确认写（双写冻结或 drain 超时强制停止），
+        /// 主界面明确告知 + 写 state.json 审计字段（不静默丢数据）。
+        /// </summary>
+        private void ReportDrainResult(Session session, DrainResult? drain)
+        {
+            if (drain == null || drain.DroppedBlocks <= 0) return;
+            string diskText = DiskText.Full(session.Disk, forceOffline: true);
+            _state.LastDroppedBlocks = drain.DroppedBlocks;
+            _state.LastDroppedBytes = drain.DroppedBytes;
+            _state.LastDroppedUtc = DateTime.UtcNow.ToString("O");
+            _state.LastDroppedReason = drain.GuardFrozen ? "guard-frozen" : "drain-timeout-or-user-force";
+            StateService.Save(_state, out string auditError);
+
+            string bytes = ServiceConstants.FormatBytes(drain.DroppedBytes);
+            string message = Locale.T(drain.GuardFrozen
+                    ? "main.log.drainDroppedGuard" : "main.log.drainDroppedForced",
+                diskText, drain.DroppedBlocks, bytes);
+            Log(message);
+            LogService.DebugFile(
+                $"写回丢弃审计：disk={diskText} droppedBlocks={drain.DroppedBlocks} droppedBytes={drain.DroppedBytes} " +
+                $"guardFrozen={drain.GuardFrozen} utc={_state.LastDroppedUtc}" +
+                (auditError.Length > 0 ? $"（state.json 保存失败：{auditError}）" : ""));
+            Dialogs.Notice(this, Locale.T(drain.GuardFrozen
+                    ? "dialog.drainDroppedGuard" : "dialog.drainDroppedForced"),
+                Locale.T("main.msg.drainDropped", diskText, drain.DroppedBlocks, bytes,
+                    Locale.T("main.msg.drainDroppedAdvice")));
         }
 
         /// <summary>

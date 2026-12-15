@@ -230,6 +230,9 @@ namespace FlyDisk.Models
         /// <summary>read-around 的块数（仅极速；PR2 接入时按块大小与单次回源上限再夹取）。</summary>
         public int ReadAroundBlocks { get; init; }
 
+        /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s）。</summary>
+        public int DrainTimeoutMs { get; init; } = 60000;
+
         /// <summary>
         /// 按盘的模式条目推导策略。
         /// **无条目 / 非法模式 / 远程形态（entry = null）⇒ 安全模式**；
@@ -260,6 +263,8 @@ namespace FlyDisk.Models
             PreheatRateMBps = 0,
             ReadAround = false,
             ReadAroundBlocks = 0,
+            DrainTimeoutMs = Math.Clamp(config.DrainTimeoutMs <= 0 ? 60000 : config.DrainTimeoutMs,
+                100, 3600000),
         };
 
         private static CachePolicy ForSpeed(DiskModeConfig entry, DiskConfig config)
@@ -287,6 +292,8 @@ namespace FlyDisk.Models
                 PreheatRateMBps = Math.Clamp(config.PreheatRateMBps, 0, 10000),
                 ReadAround = true,
                 ReadAroundBlocks = 32,
+                DrainTimeoutMs = Math.Clamp(config.DrainTimeoutMs <= 0 ? 60000 : config.DrainTimeoutMs,
+                    100, 3600000),
             };
         }
     }

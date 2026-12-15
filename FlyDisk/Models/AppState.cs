@@ -66,6 +66,12 @@ namespace FlyDisk.Models
         /// <summary>最近一次 L2 风险接受的原因/风险事实文本。</summary>
         public string LastL2RiskAcceptanceReason { get; set; } = string.Empty;
 
+        /// <summary>W8.2-6：最近一次停止时被放弃的已确认写（双写冻结 / drain 超时强制停止）。</summary>
+        public int LastDroppedBlocks { get; set; }
+        public long LastDroppedBytes { get; set; }
+        public string LastDroppedUtc { get; set; } = string.Empty;
+        public string LastDroppedReason { get; set; } = string.Empty;
+
         /// <summary>上次选择的那块物理盘的**身份串**（只用于选盘框预选）</summary>
         public string PhysicalDiskIdentity { get; set; } = string.Empty;
 

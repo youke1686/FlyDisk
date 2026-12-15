@@ -27,6 +27,18 @@ using SCSI;
 
 namespace FlyDisk.Engine
 {
+    /// <summary>W8.2-6（A-4）：停止时写回 drain 的结果（界面/账本/审计依据）。</summary>
+    public sealed class DrainResult
+    {
+        public int FlushedBlocks { get; init; }
+        public int DroppedBlocks { get; init; }
+        public long DroppedBytes { get; init; }
+        public bool GuardFrozen { get; init; }
+        public bool Incomplete { get; init; }
+        public int RemainingBlocks { get; init; }
+        public long RemainingBytes { get; init; }
+    }
+
     /// <summary>
     /// LUN 后端：把"两级缓存 + 写策略（安全写透传 / 极速 RAM 写回）"插在 SCSI 命令与物理盘原始扇区之间。
     /// 只需实现大库 <see cref="Disk"/> 抽象类的 4 个成员（<see cref="ReadSectors"/> / <see cref="WriteSectors"/> /
@@ -105,7 +117,8 @@ namespace FlyDisk.Engine
         private long _journalReservedBytes;
         private int _journalInFlight;
         private bool _journalDisposed;
-        private int _drainDone;
+        private bool _flusherJoined;
+        private readonly int _drainTimeoutMs = 60000;
         private string? _writeBackDegradedReason;
         private readonly bool _journalReplayed;
         private readonly int _journalReplayedBlocks;
@@ -174,6 +187,7 @@ namespace FlyDisk.Engine
             _journalReplayedBlocks = journalReplayedBlocks;
             _journalReplayed = journalReplayedBlocks > 0;
             _journalDirty = journalDirty;
+            _drainTimeoutMs = policy.DrainTimeoutMs > 0 ? policy.DrainTimeoutMs : 60000;
             // 块可以大到 1 MiB：合并上限至少装得下一块，否则这类配置会退化成"永远不合并"
             MaxMergedBlocks = Math.Max(1, MaxMergedReadBytes / BlockSize);
             _scratch = new byte[blockSize];
@@ -294,39 +308,61 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 停止 / 关机时的写回收尾：停掉后台线程，把剩余脏块**同步刷干净**。
-        ///
-        /// **绝不带脏块退出**：源写失败就保留脏块、1 秒后重试，直到成功；
-        /// 调用方已经 stop target 并 Close()，不会再有新写进来。卡住时只能由用户结束进程
-        /// （与停机序列“永不强放”的口径一致）。
+        /// 停止 / 关机时的写回收尾：停掉后台线程后同步刷剩余脏块（W8.2-6 A-4 返回结果对象）。
+        /// 单轮超时默认 60 s（可配置）/ 连续失败 3 次 ⇒ 返回 Incomplete（保留缓冲与日志，可再次调用继续等待）。
+        /// 双写守卫冻结 ⇒ 放弃剩余脏块（GuardFrozen=true，不写回可能已联机的源盘）。
         /// </summary>
-        public void DrainWrites()
+        public DrainResult DrainWrites()
         {
             WriteBackBuffer? buffer = _writeBack;
-            if (buffer == null) return;
-            if (Interlocked.Exchange(ref _drainDone, 1) != 0) return;
-
+            if (buffer == null) return new DrainResult();
             _flushStop = true;
             _flushSignal?.Set();
-            try { _flusher?.Join(); }
-            catch (Exception ex) { LogService.DebugFile($"写回线程退出等待失败（继续同步刷）：{ex.Message}"); }
+            if (!_flusherJoined)
+            {
+                try { _flusher?.Join(); }
+                catch (Exception ex) { LogService.DebugFile($"写回线程退出等待失败（继续同步刷）：{ex.Message}"); }
+                _flusherJoined = true;
+            }
             PulseSpace();
 
             // 双写守卫已冻结：源盘可能同时被 Windows 写，继续写回可能损坏数据。
-            // 宁可丢掉这批已确认但未落盘的数据，也不能制造双写；日志留证。
             if (WritesBlocked)
             {
-                int dropped = buffer.Count;
-                lock (_ioLock) buffer.Clear();
+                DropAllPending(buffer, out int droppedNow, out long droppedBytesNow);
                 DiscardJournalOnGuardDrop();
                 DisposeJournalSafely();
-                LogService.DebugFile($"写回 drain：双写守卫已冻结写路径，放弃 {dropped} 块未落盘数据（避免双写）");
-                return;
+                LogService.DebugFile($"写回 drain：双写守卫已冻结写路径，放弃 {droppedNow} 块未落盘数据（避免双写）");
+                return new DrainResult
+                {
+                    DroppedBlocks = droppedNow,
+                    DroppedBytes = droppedBytesNow,
+                    GuardFrozen = true,
+                };
             }
 
             int failures = 0;
+            int flushed = 0;
+            const int MaxConsecutiveFailures = 3;
+            var sw = Stopwatch.StartNew();
             while (buffer.Count > 0)
             {
+                if (sw.ElapsedMilliseconds >= _drainTimeoutMs || failures >= MaxConsecutiveFailures)
+                {
+                    int remaining = buffer.Count;
+                    long remainingBytes = buffer.Bytes;
+                    LogService.DebugFile(
+                        $"写回 drain 未完成（剩余 {remaining} 块 / {remainingBytes} 字节；已用 {sw.ElapsedMilliseconds} ms，" +
+                        $"限制 {_drainTimeoutMs} ms，连续失败 {failures}）");
+                    return new DrainResult
+                    {
+                        FlushedBlocks = flushed,
+                        Incomplete = true,
+                        RemainingBlocks = remaining,
+                        RemainingBytes = remainingBytes,
+                    };
+                }
+
                 try
                 {
                     List<KeyValuePair<long, byte[]>>? batch;
@@ -337,15 +373,20 @@ namespace FlyDisk.Engine
                     if (batch == null || batch.Count == 0) break;
                     if (!WriteBatchToSource(batch))
                     {
-                        // 期间双写守卫冻结：放弃剩余脏块（避免双写）
-                        int dropped = buffer.Count;
-                        lock (_ioLock) buffer.Clear();
+                        DropAllPending(buffer, out int droppedNow, out long droppedBytesNow);
                         DiscardJournalOnGuardDrop();
                         DisposeJournalSafely();
-                        LogService.DebugFile($"写回 drain：写路径被冻结，放弃 {dropped} 块未落盘数据（避免双写）");
-                        return;
+                        LogService.DebugFile($"写回 drain：写路径被冻结，放弃 {droppedNow} 块未落盘数据（避免双写）");
+                        return new DrainResult
+                        {
+                            FlushedBlocks = flushed,
+                            DroppedBlocks = droppedNow,
+                            DroppedBytes = droppedBytesNow,
+                            GuardFrozen = true,
+                        };
                     }
                     lock (_ioLock) CommitWrittenBatchLocked(batch);
+                    flushed += batch.Count;
                     PulseSpace();
                     TryResetJournalIfIdle("写回 drain");
                     failures = 0;
@@ -354,22 +395,63 @@ namespace FlyDisk.Engine
                 {
                     if (WritesBlocked)
                     {
-                        int dropped = buffer.Count;
-                        lock (_ioLock) buffer.Clear();
+                        DropAllPending(buffer, out int droppedNow, out long droppedBytesNow);
                         DiscardJournalOnGuardDrop();
                         DisposeJournalSafely();
-                        LogService.DebugFile($"写回 drain：写路径被冻结，放弃 {dropped} 块未落盘数据（避免双写）");
-                        return;
+                        LogService.DebugFile($"写回 drain：写路径被冻结，放弃 {droppedNow} 块未落盘数据（避免双写）");
+                        return new DrainResult
+                        {
+                            FlushedBlocks = flushed,
+                            DroppedBlocks = droppedNow,
+                            DroppedBytes = droppedBytesNow,
+                            GuardFrozen = true,
+                        };
                     }
 
                     failures++;
                     LogService.DebugFile($"写回 drain 第 {failures} 次失败（仍剩 {buffer.Count} 块）：{ex.Message}");
-                    Thread.Sleep(1000);
+                    long remainingMs = _drainTimeoutMs - sw.ElapsedMilliseconds;
+                    if (remainingMs > 0) Thread.Sleep((int)Math.Min(1000, remainingMs));
                 }
             }
 
             TryResetJournalIfIdle("写回 drain 结束");
             DisposeJournalSafely();
+            return new DrainResult { FlushedBlocks = flushed };
+        }
+
+        private void DropAllPending(WriteBackBuffer buffer, out int droppedBlocks, out long droppedBytes)
+        {
+            lock (_ioLock)
+            {
+                droppedBlocks = buffer.Count;
+                droppedBytes = buffer.Bytes;
+                buffer.Clear();
+            }
+            PulseSpace();
+        }
+
+        /// <summary>
+        /// W8.2-6：用户在 drain 超时提示里选择强制停止时放弃剩余脏块（落脏账本）；
+        /// 日志重置以尽量防止下次启动重放被放弃的写。
+        /// </summary>
+        public DrainResult AbandonPendingWrites(string reason)
+        {
+            WriteBackBuffer? buffer = _writeBack;
+            if (buffer == null) return new DrainResult();
+            _flushStop = true;
+            _flushSignal?.Set();
+            if (!_flusherJoined)
+            {
+                try { _flusher?.Join(); }
+                catch (Exception ex) { LogService.DebugFile($"写回线程退出等待失败（继续放弃）：{ex.Message}"); }
+                _flusherJoined = true;
+            }
+            DropAllPending(buffer, out int dropped, out long bytes);
+            DiscardJournalOnGuardDrop();
+            DisposeJournalSafely();
+            LogService.DebugFile($"写回 drain：{reason}，放弃 {dropped} 块 / {bytes} 字节已确认写（落脏账本）");
+            return new DrainResult { DroppedBlocks = dropped, DroppedBytes = bytes };
         }
 
         /// <summary>后台写回线程：每 <see cref="_writeBackWindowMs"/> 刷一批；失败保留脏块，稍后重试。</summary>

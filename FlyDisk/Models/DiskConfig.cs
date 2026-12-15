@@ -313,5 +313,8 @@ namespace FlyDisk.Models
         /// 诊断开关：逐笔高频痕迹是否落盘。默认 false；失败 / 探针行始终落盘。
         /// </summary>
         public bool TraceFileLogging { get; set; } = false;
+
+        /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s，可配置）。</summary>
+        public int DrainTimeoutMs { get; set; } = 60000;
     }
 }
