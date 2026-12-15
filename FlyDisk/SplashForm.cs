@@ -22,7 +22,6 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using FlyDisk.Localization;
 using FlyDisk.Theming;
-using Timer = System.Windows.Forms.Timer;
 
 namespace FlyDisk
 {
@@ -43,8 +42,11 @@ namespace FlyDisk
 
         private readonly AntdUI.Progress _progress;
         private readonly AntdUI.Label _status;
-        private readonly Timer _timer;
         private readonly DateTime _started = DateTime.UtcNow;
+        private IDisposable? _animation;
+        private Pen? _borderPen;
+        private GraphicsPath? _borderPath;
+        private Size _borderSize;
         private bool _closing;
 
         public SplashForm()
@@ -126,17 +128,25 @@ namespace FlyDisk
             Controls.Add(_progress);
             UIThemeHelper.ApplyDpiScale(this);
 
-            _timer = new Timer { Interval = 16 };
-            _timer.Tick += (s, e) =>
+            Shown += (s, e) => _animation = UiAnimationClock.Shared.Subscribe(OnAnimationFrame);
+            FormClosing += (s, e) =>
             {
-                double seconds = (DateTime.UtcNow - _started).TotalSeconds;
-                float value = (float)Math.Min(0.92, 0.08 + seconds / 1.6 * 0.84);
-                if (value > _progress.Value) _progress.Value = value;
+                if (_closing) return;
+                _closing = true;
+                _animation?.Dispose();
+                _animation = null;
             };
-            Shown += (s, e) => _timer.Start();
-            FormClosing += (s, e) => { if (!_closing) { _closing = true; _timer.Stop(); _timer.Dispose(); } };
             MouseDown += DragWindow;
             foreach (Control child in Controls) child.MouseDown += DragWindow;
+        }
+
+        private bool OnAnimationFrame(double dt)
+        {
+            if (_closing || IsDisposed) return false;
+            double seconds = (DateTime.UtcNow - _started).TotalSeconds;
+            float value = (float)Math.Min(0.92, 0.08 + seconds / 1.6 * 0.84);
+            if (value > _progress.Value) _progress.Value = value;
+            return true;
         }
 
         public void SetStatus(string text)
@@ -156,9 +166,27 @@ namespace FlyDisk
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(ThemeManager.Palette.Border, 1f);
-            using var path = Rounded(ClientRectangle, 18);
-            e.Graphics.DrawPath(pen, path);
+            if (_borderPath == null || _borderPen == null || _borderSize != ClientSize)
+            {
+                _borderPath?.Dispose();
+                _borderPen?.Dispose();
+                _borderPen = new Pen(ThemeManager.Palette.Border, 1f);
+                _borderPath = Rounded(ClientRectangle, 18);
+                _borderSize = ClientSize;
+            }
+            e.Graphics.DrawPath(_borderPen, _borderPath);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _borderPath?.Dispose();
+                _borderPen?.Dispose();
+                _borderPath = null;
+                _borderPen = null;
+            }
+            base.Dispose(disposing);
         }
 
         private static GraphicsPath Rounded(Rectangle bounds, int radius)

@@ -235,35 +235,26 @@ namespace FlyDisk
             {
                 // 先强制处理一次首帧，再开始淡入；遮罩仍然盖在上面，用户看不到半成品。
                 try { main.Update(); } catch { /* 首帧失败不阻塞启动 */ }
-                // 给主窗体首帧留一点时间，再开始淡入；淡入结束后遮罩才关闭。
-                var delay = new System.Windows.Forms.Timer { Interval = 220 };
-                delay.Tick += (s2, e2) =>
+                // 给主窗体首帧留 220ms，再用 200ms 交叉淡入；都由同一个动画时钟按真实时间驱动。
+                DateTime shownAt = DateTime.UtcNow;
+                IDisposable? fade = null;
+                fade = UiAnimationClock.Shared.Subscribe(dt =>
                 {
-                    delay.Stop();
-                    delay.Dispose();
-                    var fade = new System.Windows.Forms.Timer { Interval = 16 };
-                    int ticks = 0;
-                    fade.Tick += (s3, e3) =>
+                    if (splash.IsDisposed)
                     {
-                        if (splash.IsDisposed)
-                        {
-                            fade.Stop();
-                            fade.Dispose();
-                            return;
-                        }
-                        ticks++;
-                        double progress = Math.Min(1d, ticks / 12d);
-                        main.Opacity = progress;
-                        splash.Opacity = 1d - progress;   // 交叉淡出，避免主窗体在遮罩周围先露一半
-                        if (ticks < 12) return;
-                        fade.Stop();
-                        fade.Dispose();
-                        if (!splash.IsDisposed) splash.Close();
-                        main.Activate();
-                    };
-                    fade.Start();
-                };
-                delay.Start();
+                        fade?.Dispose();
+                        return false;
+                    }
+                    double elapsedMs = (DateTime.UtcNow - shownAt).TotalMilliseconds;
+                    double progress = Math.Clamp((elapsedMs - 220d) / 200d, 0d, 1d);
+                    main.Opacity = progress;
+                    splash.Opacity = 1d - progress;   // 交叉淡出，避免主窗体在遮罩周围先露一半
+                    if (progress < 1d) return true;
+                    fade?.Dispose();
+                    if (!splash.IsDisposed) splash.Close();
+                    main.Activate();
+                    return false;
+                });
             };
             main.FormClosed += (s, e) => { if (!splash.IsDisposed) splash.Close(); };
 

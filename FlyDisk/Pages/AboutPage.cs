@@ -65,6 +65,9 @@ namespace FlyDisk
         private readonly AntdUI.Label _originalLink = new();
         private readonly AntdUI.Label _license = new();
         private readonly AntdUI.Label _placeholder = new();
+        private bool _relayouting;
+        private int _layoutWidth = -1;
+        private int _layoutDpi = -1;
 
         public AboutPage()
         {
@@ -180,35 +183,72 @@ namespace FlyDisk
         /// 按当前宽度/DPI 重排：每行高度 = 实际文本高度；卡片高度 = 内容高度 + 标题区 + 内边距。
         /// 全程没有"写死的行高"，因此 100%–200% 都不会裁字。
         /// </summary>
-        private void Relayout()
+        private void Relayout(bool force = false)
         {
-            Padding = DpiScale.Pad(this, PagePaddingX, PagePaddingY, PagePaddingX, PagePaddingY);
+            if (_relayouting) return;
+            int width = _flow.ClientSize.Width;
+            int dpi = DeviceDpi;
+            if (!force && width == _layoutWidth && dpi == _layoutDpi) return;
+            _relayouting = true;
+            _layoutWidth = width;
+            _layoutDpi = dpi;
+            try
+            {
+                RelayoutCore();
+            }
+            finally
+            {
+                _relayouting = false;
+            }
+        }
+
+        private void RelayoutCore()
+        {
+            Padding desired = DpiScale.Pad(this, PagePaddingX, PagePaddingY, PagePaddingX, PagePaddingY);
+            if (Padding != desired) Padding = desired;
             int available = _flow.ClientSize.Width - _flow.Padding.Horizontal - S(8);
             int cardWidth = Math.Max(S(420), Math.Min(S(CardMaxWidth), available));
             int inner = cardWidth - S(CardPaddingX) * 2;
 
-            _card.Width = cardWidth;
-            _card.Padding = new Padding(S(CardPaddingX), S(CardPaddingTop), S(CardPaddingX), S(CardPaddingBottom));
+            // 批量改尺寸时挂起布局，避免 TableLayoutPanel 每改一个高度就整套重排一次。
+            _flow.SuspendLayout();
+            _card.SuspendLayout();
+            _grid.SuspendLayout();
+            _repoRow.SuspendLayout();
+            _originalRow.SuspendLayout();
+            try
+            {
+                _card.Width = cardWidth;
+                _card.Padding = new Padding(S(CardPaddingX), S(CardPaddingTop), S(CardPaddingX), S(CardPaddingBottom));
 
-            // 每一行都按"当前字体 + 当前宽度"量高度（设备像素）
-            _version.Height = DpiScale.LineHeight(this, _version.Font) + S(6);
-            _desc.Height = DpiScale.TextHeight(this, _desc.Font, _desc.Text, inner) + S(4);
+                // 每一行都按"当前字体 + 当前宽度"量高度（设备像素）
+                _version.Height = DpiScale.LineHeight(this, _version.Font) + S(6);
+                _desc.Height = DpiScale.TextHeight(this, _desc.Font, _desc.Text, inner) + S(4);
 
-            int linkHeight = Math.Max(DpiScale.LineHeight(this, _repoCaption.Font), DpiScale.LineHeight(this, _repoLink.Font)) + S(4);
-            _repoCaption.Height = linkHeight;
-            _repoLink.Height = linkHeight;
-            _originalCaption.Height = linkHeight;
-            _originalLink.Height = linkHeight;
-            _repoRow.ColumnStyles[0].Width = S(CaptionWidth);
-            _originalRow.ColumnStyles[0].Width = S(CaptionWidth) + S(24);
+                int linkHeight = Math.Max(DpiScale.LineHeight(this, _repoCaption.Font), DpiScale.LineHeight(this, _repoLink.Font)) + S(4);
+                _repoCaption.Height = linkHeight;
+                _repoLink.Height = linkHeight;
+                _originalCaption.Height = linkHeight;
+                _originalLink.Height = linkHeight;
+                _repoRow.ColumnStyles[0].Width = S(CaptionWidth);
+                _originalRow.ColumnStyles[0].Width = S(CaptionWidth) + S(24);
 
-            _license.Height = DpiScale.LineHeight(this, _license.Font) + S(4);
-            _placeholder.Height = DpiScale.TextHeight(this, _placeholder.Font, _placeholder.Text, inner) + S(2);
+                _license.Height = DpiScale.LineHeight(this, _license.Font) + S(4);
+                _placeholder.Height = DpiScale.TextHeight(this, _placeholder.Font, _placeholder.Text, inner) + S(2);
 
-            _grid.Width = inner;
+                _grid.Width = inner;
 
-            int gridHeight = _grid.GetPreferredSize(new Size(inner, 0)).Height;
-            _card.Height = S(CardPaddingTop) + gridHeight + S(CardPaddingBottom);
+                int gridHeight = _grid.GetPreferredSize(new Size(inner, 0)).Height;
+                _card.Height = S(CardPaddingTop) + gridHeight + S(CardPaddingBottom);
+            }
+            finally
+            {
+                _originalRow.ResumeLayout(true);
+                _repoRow.ResumeLayout(true);
+                _grid.ResumeLayout(true);
+                _card.ResumeLayout(true);
+                _flow.ResumeLayout(true);
+            }
 
             // 卡片宽度 ≈ 内容宽度，滚动区宽度变化时重新按比例拿到新的可用宽度
             _flow.PerformLayout();
@@ -217,8 +257,8 @@ namespace FlyDisk
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            UIThemeHelper.Apply(this);
-            Relayout();
+            // UIThemeHelper.Apply 已在构造阶段执行；这里只按真实页面宽度重排一次。
+            Relayout(force: true);
         }
 
         /// <summary>跨屏拖到另一个缩放的显示器：UserControl 的子控件不会被 WinForms 重排，这里自己来。</summary>
@@ -226,7 +266,7 @@ namespace FlyDisk
         {
             base.OnDpiChangedAfterParent(e);
             UIThemeHelper.Apply(this);
-            Relayout();
+            Relayout(force: true);
         }
 
         private static void OpenUrl(string url)

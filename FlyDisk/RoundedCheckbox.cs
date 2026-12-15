@@ -27,18 +27,18 @@ namespace FlyDisk
     /// AntdUI.Checkbox 的统一圆角版本（2026-12-10）。
     ///
     /// AntdUI 自带 Checkbox 的圆角是"勾选框高度 × 20%"，无法跟菜单的 12px 对齐。
-    /// 这里只重画外观：勾选框 30×30、圆角 <see cref="UIThemeHelper.ControlRadius"/>（12），
+    /// 这里只重画外观：勾选框 22×22（逻辑像素，按 DPI 放大）、圆角 <see cref="UIThemeHelper.ControlRadius"/>（12），
     /// 文本用 TextRenderer 支持自动换行；勾选/事件/键盘仍然走 AntdUI.Checkbox 本身。
     /// </summary>
     public sealed class RoundedCheckbox : AntdUI.Checkbox
     {
-        private const int BoxSize = 30;
+        private const int BoxSize = 22;
         private bool _hover;
 
         public RoundedCheckbox()
         {
             AutoSize = false;
-            Height = 34;
+            Height = 30;
             Cursor = Cursors.Hand;
             Font = UIThemeHelper.UiFont(11f);
         }
@@ -134,7 +134,7 @@ namespace FlyDisk
 
             if (!string.IsNullOrEmpty(Text))
             {
-                int gap = DpiScale.S(this, 10);
+                int gap = DpiScale.S(this, 8);
                 Rectangle textRect = new(
                     boxRect.Right + gap,
                     0,

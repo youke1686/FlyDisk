@@ -26,6 +26,7 @@
   理由：写回 / 日志 / 停止链上有 5 条"已确认写可能丢"的路径，多会话会成倍放大。
   （AntdUI 并回主线已于 2026-12-14 完成：构建 0 错误、298/298，方案见归档 `归档/docs_20261214/AntdUI并回主线_施工计划_20261214.md`。）
 - 已定未落地：W8.0「写入中」判据改为先测速率再刷写（`TODO.md`）——已并入 W8.2 的 A-3。
+- **UI 动画/资源调度（2026-12-15）**：新增 `UiAnimationClock`（单一计时器、真实 dt、空闲自动停）；Inspector/Form1 隐藏或最小化时停 UI 轮询；`BriefView`/`SpeedTile` 复用绘图画刷并在隐藏时释放；快捷工具/关于页做静态页复用（隐藏/主题/语言时清缓存）；左侧导航高亮改为 `NavItemsPanel` 滑动胶囊；`RoundedCheckbox` 缩为 22 逻辑像素；About 页去掉重复主题应用并批量布局。
 - 界面重构的**真机验收**未做（SMART 读数 / 测速对比 / 自启重启 / 三档启动）；本机沙箱无法枚举物理盘。
 - 工作区可能领先远端：先 `git log --oneline origin/feature/dual-mode..HEAD` 看未推送提交。
 
@@ -65,7 +66,7 @@
 
 | 层 | 命名空间 | 主要内容 |
 |---|---|---|
-| 界面层 | `FlyDisk` | `Form1`（AntdUI 窗口 + 左导航 + 页面宿主 + 启停/状态栏/日志/小知识）、`Settings`、`Inspector`、`PickerForm`、`L2Manage`、`ModeManage`、`L2Verify` UI、`HelpDocument`、`UpdateService`、`Program`、`MessageForm`/`SplashForm`/`PickerList`/`SimpleList`/`UiCard`/`RoundedCheckbox`/`SplitterBar`/`UIThemeHelper`（AntdUI 弹窗、遮罩、列表与主题）、`TriviaRotation`、`AutostartService`、`Pages/ReonlinePage`、`Pages/AboutPage`、`Tools/`（SMART / 详细报告 / 快速测速） |
+| 界面层 | `FlyDisk` | `Form1`（AntdUI 窗口 + 左导航 + 页面宿主 + 启停/状态栏/日志/小知识）、`Settings`、`Inspector`、`PickerForm`、`L2Manage`、`ModeManage`、`L2Verify` UI、`HelpDocument`、`UpdateService`、`Program`、`MessageForm`/`SplashForm`/`UiAnimationClock`/`PickerList`/`SimpleList`/`UiCard`/`RoundedCheckbox`/`SplitterBar`/`UIThemeHelper`（AntdUI 弹窗、遮罩、统一动画时钟、列表与主题）、`TriviaRotation`、`AutostartService`、`Pages/ReonlinePage`、`Pages/AboutPage`、`Tools/`（SMART / 详细报告 / 快速测速） |
 | 引擎层 | `FlyDisk.Engine` | `TargetService`、`CachedPhysicalDisk`、`PhysicalDiskHandle`、`IBlockSource`、`CacheService`（L1）、`SsdCacheService`（L2）、`IscsiInitiator`、`LogService`、`SystemMemory`、`L2Verifier`、`CloneVolumeFlush`/`CloneVolumeStopGate`、`ScsiParallelTarget`（W8.1）、`SmartCounterReader`/`SmartInfoReader`（SMART 展示，不参与账本判据） |
 | 模型层 | `FlyDisk.Models` | `DiskConfig`/`DiskModeConfig`/`CachePolicy`、`CacheStats`、`ConfigService`、`ServiceConstants` |
 | 主题层 | `FlyDisk.Theming` | `ThemeManager`/`ThemePalette`/`ThemedForm`/`ThemedTabControl`/`AppIcon`/`ShortcutIcon` |
@@ -231,7 +232,7 @@ D:\机械增压\FlyDisk\
 │   ├── FlyDisk.slnx / FlyDisk.csproj / app.manifest
 │   ├── Form1.cs / Settings.cs / Inspector.cs / PickerForm.cs / L2Manage.cs / ModeManage.cs
 │   ├── L2Verify.cs / HelpDocument.cs / 帮助文档.html / UpdateService.cs / Program.cs
-│   ├── MessageForm.cs / SplashForm.cs / PickerList.cs / SimpleList.cs / UiCard.cs / RoundedCheckbox.cs / SplitterBar.cs / UIThemeHelper.cs  # AntdUI 弹窗/遮罩/列表/主题
+│   ├── MessageForm.cs / SplashForm.cs / UiAnimationClock.cs / NavItemsPanel.cs / PickerList.cs / SimpleList.cs / UiCard.cs / RoundedCheckbox.cs / SplitterBar.cs / UIThemeHelper.cs  # AntdUI 弹窗/遮罩/列表/主题
 │   ├── TriviaRotation.cs / AutostartService.cs     # 小知识轮换 / 任务计划自启
 │   ├── Pages/     # 左导航里的页面（ReonlinePage / AboutPage）
 │   ├── Tools/     # 快捷工具窗口（SmartInfoForm / ReportForm / BenchForm）

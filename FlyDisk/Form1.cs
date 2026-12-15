@@ -118,6 +118,11 @@ namespace FlyDisk
         /// <summary>正在切页：释放内嵌窗体会触发 FormClosed，不能让它反过来再切一次</summary>
         private bool _switchingPage;
 
+        /// <summary>静态页（快捷工具 / 关于）的复用缓存；离开页面时保留，隐藏/主题/语言变化时释放。</summary>
+        private Control? _cachedToolsPage;
+        private Control? _cachedAboutPage;
+        private bool _invalidateCurrentPageCache;
+
         /// <summary>语言下拉的守卫：程序改 SelectedIndex 时不要触发一次语言切换</summary>
         private bool _syncingLanguage;
 
@@ -146,6 +151,7 @@ namespace FlyDisk
 
         /// <summary>小知识节拍（1 秒一跳；是否真的切换由 <see cref="TriviaRotation"/> 按 60 秒 + 前台判定）</summary>
         private readonly Timer _triviaTimer;
+        private bool _timersStoppedForExit;
 
         // ===== 托盘（加速期间关闭主窗口只是"缩到托盘"，程序与加速照常跑）=====
         /// <summary>
@@ -229,6 +235,9 @@ namespace FlyDisk
             _triviaTimer = new Timer { Interval = 1000 };
             _triviaTimer.Tick += (s, e) => TickTrivia();
             _triviaTimer.Start();
+            Resize += (s, e) => SyncPollingTimers();
+            VisibleChanged += (s, e) => SyncPollingTimers();
+            SyncPollingTimers();
             ApplyTriviaState();
 
         }
@@ -289,7 +298,10 @@ namespace FlyDisk
             // 切语言时重建一次，避免停在旧语言。设置 / 模式页是内嵌对话框，自己实现了 ILocalizable，不重建。
             if (_currentPage is MainPage.Reonline or MainPage.Tools or MainPage.About)
             {
-                ShowPage(_currentPage);
+                ReleaseStaticPageCache();
+                _invalidateCurrentPageCache = true;
+                try { ShowPage(_currentPage); }
+                finally { _invalidateCurrentPageCache = false; }
             }
 
             if (IsHandleCreated) RefreshStatus();
@@ -313,6 +325,7 @@ namespace FlyDisk
             pageHost.SuspendLayout();
             try
             {
+                CacheCurrentPage();
                 RemoveExtraPages();
                 _currentPage = page;
                 UpdateNavSelection();
@@ -360,6 +373,18 @@ namespace FlyDisk
             SetNavSelected(btnNavReonline, _currentPage == MainPage.Reonline);
             SetNavSelected(btnNavTools, _currentPage == MainPage.Tools);
             SetNavSelected(btnNavAbout, _currentPage == MainPage.About);
+
+            AntdUI.Button? selected = _currentPage switch
+            {
+                MainPage.Home => btnNavHome,
+                MainPage.Settings => btnNavSettings,
+                MainPage.Mode => btnNavMode,
+                MainPage.Reonline => btnNavReonline,
+                MainPage.Tools => btnNavTools,
+                MainPage.About => btnNavAbout,
+                _ => null,
+            };
+            navItems.SelectButton(selected);
         }
 
         /// <summary>
@@ -371,6 +396,7 @@ namespace FlyDisk
             Icon = AppIcon.Current;
             try { pageHeader.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标转换失败不影响 */ }
             _tray.Icon = AppIcon.Current;
+            ReleaseStaticPageCache();
             UpdateNavSelection();
             RefreshStatus();
             try { ShortcutIcon.Update(); } catch { /* 快捷方式更新失败不影响主题 */ }
@@ -415,14 +441,45 @@ namespace FlyDisk
 
         private static void SetNavSelected(AntdUI.Button button, bool selected)
         {
-            button.Type = selected ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
-            button.Ghost = !selected;   // 未选中：完全透明，只有悬停时才出现浅底
+            // 选中背景由 NavItemsPanel 在按钮下方统一绘制（用于滑动动画）；
+            // 按钮本身始终保持透明 Ghost，只切换文字颜色和字重。
+            button.Type = AntdUI.TTypeMini.Default;
+            button.Ghost = true;
             button.BorderWidth = 0f;
-            button.BackColor = selected ? ThemeManager.Palette.Accent : Color.Transparent;
+            button.BackColor = Color.Transparent;
             button.ForeColor = selected ? Color.White : ThemeManager.Palette.TextPrimary;
             button.Font = selected
                 ? UIThemeHelper.UiFont(12f, FontStyle.Bold)
                 : UIThemeHelper.UiFont(12f);
+        }
+
+        /// <summary>
+        /// 离开快捷工具/关于页时把页面实例保留下来（不 Dispose），下次切回直接复用；
+        /// 语言、主题、隐藏/最小化时由 ReleaseStaticPageCache 释放，避免长期保留过期内容。
+        /// </summary>
+        private void CacheCurrentPage()
+        {
+            if (_invalidateCurrentPageCache) return;
+            Control? current = null;
+            foreach (Control control in pageHost.Controls)
+            {
+                if (!ReferenceEquals(control, pageHome))
+                {
+                    current = control;
+                    break;
+                }
+            }
+            if (current == null) return;
+            if (_currentPage == MainPage.Tools) _cachedToolsPage = current;
+            else if (_currentPage == MainPage.About) _cachedAboutPage = current;
+        }
+
+        private void ReleaseStaticPageCache()
+        {
+            if (_cachedToolsPage is { IsDisposed: false }) _cachedToolsPage.Dispose();
+            if (_cachedAboutPage is { IsDisposed: false }) _cachedAboutPage.Dispose();
+            _cachedToolsPage = null;
+            _cachedAboutPage = null;
         }
 
         /// <summary>清掉内容区里除主页之外的页面（内嵌窗体会随容器一起释放）</summary>
@@ -441,6 +498,8 @@ namespace FlyDisk
             {
                 if (ReferenceEquals(page, pageHome)) continue;
                 pageHost.Controls.Remove(page);
+                // 被 CacheCurrentPage 选中的静态页先留在缓存里，不在这里释放。
+                if (ReferenceEquals(page, _cachedToolsPage) || ReferenceEquals(page, _cachedAboutPage)) continue;
                 page.Dispose();
             }
 
@@ -703,6 +762,16 @@ namespace FlyDisk
         /// </summary>
         private void BuildToolsPage()
         {
+            if (_cachedToolsPage is FlowLayoutPanel cached && !cached.IsDisposed)
+            {
+                _cachedToolsPage = null;
+                pageHost.Controls.Add(cached);
+                cached.BringToFront();
+                UIThemeHelper.Apply(cached);
+                return;
+            }
+            _cachedToolsPage = null;
+
             FlowLayoutPanel flow = CreateFlowPage();
             // 页面标题由左导航表达，这里不再放"快捷工具"大标题（用户明确要求去掉）。
 
@@ -732,9 +801,17 @@ namespace FlyDisk
         /// <summary>「关于」页：软件介绍 + 主仓库 / 原项目地址（后续再补更新日志、许可证等）。</summary>
         private void BuildAboutPage()
         {
+            if (_cachedAboutPage is AboutPage cached && !cached.IsDisposed)
+            {
+                _cachedAboutPage = null;
+                pageHost.Controls.Add(cached);
+                cached.BringToFront();
+                return;
+            }
+            _cachedAboutPage = null;
+
             var page = new AboutPage();
             pageHost.Controls.Add(page);
-            UIThemeHelper.Apply(page);
         }
 
         /// <summary>「读取 SMART 信息」：加速中的盘用会话句柄，其余临时探测（见 SmartInfoForm）</summary>
@@ -2875,6 +2952,7 @@ namespace FlyDisk
                 return;
             }
 
+            _timersStoppedForExit = true;
             _statusTimer.Stop();   // 先停状态节拍，避免收尾途中排队的刷新读到已释放的引擎对象
             _smartTimer.Stop();    // SMART 采样也要停：它读的是即将释放的引擎句柄
             _triviaTimer.Stop();
@@ -2894,6 +2972,29 @@ namespace FlyDisk
             }
 
             base.OnFormClosing(e);
+        }
+
+        /// <summary>
+        /// 隐藏/最小化时停掉 UI 轮询定时器，恢复显示后继续；加速逻辑仍由引擎自己的线程负责。
+        /// 退出关闭时 _timersStoppedForExit 置位，防止 VisibleChanged 又把它启动回来。
+        /// </summary>
+        private void SyncPollingTimers()
+        {
+            if (_timersStoppedForExit || IsDisposed) return;
+            bool run = Visible && WindowState != FormWindowState.Minimized;
+            if (!run) ReleaseStaticPageCache();
+            Timer[] timers = { _statusTimer, _smartTimer, _triviaTimer };
+            foreach (Timer timer in timers)
+            {
+                if (run)
+                {
+                    if (!timer.Enabled) timer.Start();
+                }
+                else if (timer.Enabled)
+                {
+                    timer.Stop();
+                }
+            }
         }
 
         /// <summary>把主窗口从托盘叫回来（单击托盘图标；或第二个实例请我们到前台）</summary>
@@ -2929,6 +3030,7 @@ namespace FlyDisk
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            ReleaseStaticPageCache();
             _tray.Dispose();   // Dispose 会一并把图标从通知区撤掉：进程退出后不该残留一个点不动的死图标
             _inspector?.Dispose();
             base.OnFormClosed(e);

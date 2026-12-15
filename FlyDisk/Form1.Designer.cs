@@ -61,7 +61,7 @@ namespace FlyDisk
         {
             pageHeader = new AntdUI.PageHeader();
             navRail = new AntdUI.Panel();
-            navItems = new FlowLayoutPanel();
+            navItems = new NavItemsPanel();
             btnNavHome = new AntdUI.Button();
             btnNavSettings = new AntdUI.Button();
             btnNavMode = new AntdUI.Button();
@@ -437,7 +437,7 @@ namespace FlyDisk
 
         private AntdUI.PageHeader pageHeader;
         private AntdUI.Panel navRail;
-        private FlowLayoutPanel navItems;
+        private NavItemsPanel navItems;
         private AntdUI.Button btnNavHome;
         private AntdUI.Button btnNavSettings;
         private AntdUI.Button btnNavMode;
