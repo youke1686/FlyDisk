@@ -141,12 +141,32 @@ namespace FlyDisk.Engine
         /// <summary>日志文件软上限；超过时先刷源盘、截断日志，再继续追加。</summary>
         public const long MaxJournalBytes = 256L * 1024 * 1024;
 
+        /// <summary>
+        /// 测试用软上限覆盖（默认 0 = 用 <see cref="MaxJournalBytes"/>）。仅内部测试注入，不暴露给用户配置。
+        /// </summary>
+        internal static long SoftLimitOverrideBytes;
+
+        /// <summary>当前生效的日志软上限。</summary>
+        public static long EffectiveMaxJournalBytes
+            => SoftLimitOverrideBytes > 0 ? SoftLimitOverrideBytes : MaxJournalBytes;
+
+        /// <summary>
+        /// 故障注入钩子（默认 null = no-op）：参数为操作名与序号/偏移；测试可抛出 IOException 模拟
+        /// 写到一半失败、fsync 失败、SetLength 失败（W8.2-2）。不暴露给用户配置。
+        /// </summary>
+        internal static Action<string, long>? StreamFaultHook;
+
+        private static void TriggerFault(string operation, long value)
+            => StreamFaultHook?.Invoke(operation, value);
+
         private readonly FileStream _stream;
         private readonly int _blockSize;
         private readonly long _diskSize;
         private readonly long _identityHash;
         private readonly int _bytesPerSector;
         private readonly long _sessionId;
+        private bool _faulted;
+        private bool _disposed;
 
         public WriteBackJournal(string path, int blockSize, long diskSizeBytes)
             : this(path, blockSize, diskSizeBytes, 0, 0, 0)
@@ -181,7 +201,14 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>当前文件长度（字节）。</summary>
-        public long Length => _stream.Length;
+        public long Length
+        {
+            get
+            {
+                if (_faulted) throw new IOException(Locale.T("engine.journal.faulted"));
+                return _stream.Length;
+            }
+        }
 
         /// <summary>当前头长度（v2 固定 64 B；打开旧 v1 空日志会先升级为 v2）。</summary>
         public int CurrentHeaderSize => HeaderSizeV2;
@@ -525,6 +552,7 @@ namespace FlyDisk.Engine
         /// </summary>
         public void Append(IReadOnlyList<(long BlockIndex, byte[] Data)> blocks)
         {
+            if (_faulted) throw new IOException(Locale.T("engine.journal.faulted"));
             if (blocks.Count == 0) return;
             if (blocks.Count > int.MaxValue / Math.Max(1, _blockSize)) throw new IOException("写回日志记录过大");
 
@@ -555,29 +583,73 @@ namespace FlyDisk.Engine
             crc = Crc32.Finish(crc);
             BitConverter.TryWriteBytes(header.AsSpan(16, 4), crc);
 
-            _stream.Position = _stream.Length;
-            _stream.Write(header, 0, header.Length);
-            foreach ((long _, byte[] data) in blocks)
-            {
-                _stream.Write(data, 0, data.Length);
-            }
-            _stream.Flush(true);
-        }
-
-        /// <summary>清空日志（源盘已全部落盘后调用）。失败只记录，不影响已落盘的数据。</summary>
-        public void Reset()
-        {
+            long recordStart = _stream.Length;
             try
             {
+                TriggerFault("append-write", 0);
+                _stream.Position = recordStart;
+                _stream.Write(header, 0, header.Length);
+                long writeIndex = 1;
+                foreach ((long _, byte[] data) in blocks)
+                {
+                    TriggerFault("append-write", writeIndex++);
+                    _stream.Write(data, 0, data.Length);
+                }
+                TriggerFault("append-flush", 0);
+                _stream.Flush(true);
+            }
+            catch
+            {
+                // W8.2-2（A-5）：只截掉这一次写入的半条记录，保留此前所有已确认记录。
+                // 截断本身失败 ⇒ 关闭流、保留文件、置故障态（后续新写全部拒绝），旧写仍可恢复。
+                try
+                {
+                    TriggerFault("append-setlength", recordStart);
+                    _stream.SetLength(recordStart);
+                    _stream.Position = recordStart;
+                    TriggerFault("append-truncate-flush", recordStart);
+                    _stream.Flush(true);
+                }
+                catch (Exception truncError)
+                {
+                    _faulted = true;
+                    LogService.DebugFile($"写回日志截断失败（保留文件，拒绝新写）：{truncError.Message}");
+                    try { _stream.Dispose(); } catch { /* 已故障 */ }
+                }
+                throw;
+            }
+        }
+
+        /// <summary>清空日志（源盘已全部落盘后调用）。返回 false 时 <paramref name="error"/> 给出原因。</summary>
+        public bool Reset(out string error)
+        {
+            error = string.Empty;
+            if (_faulted || _disposed)
+            {
+                error = Locale.T("engine.journal.faulted");
+                return false;
+            }
+            try
+            {
+                TriggerFault("reset-setlength", 0);
                 _stream.SetLength(HeaderSizeV2);
                 _stream.Position = HeaderSizeV2;
+                TriggerFault("reset-flush", 0);
                 _stream.Flush(true);
+                return true;
             }
             catch (Exception ex)
             {
-                LogService.DebugFile($"写回日志截断失败（下次启动会重放；数据已落盘）：{ex.Message}");
+                error = ex.Message;
+                _faulted = true;
+                LogService.DebugFile($"写回日志截断失败（下次启动会重放；旧日志保留可恢复）：{ex.Message}");
+                try { _stream.Dispose(); } catch { /* 已故障 */ }
+                return false;
             }
         }
+
+        /// <summary>兼容旧调用：忽略失败原因（需要检查失败请用 <see cref="Reset(out string)"/>）。</summary>
+        public bool Reset() => Reset(out _);
 
         private static bool TryParseHeader(Stream stream, long length, JournalHeaderInfo header, out int headerSize)
         {
@@ -666,6 +738,7 @@ namespace FlyDisk.Engine
 
         public void Dispose()
         {
+            _disposed = true;
             _stream.Dispose();
         }
 

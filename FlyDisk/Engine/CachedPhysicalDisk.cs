@@ -560,7 +560,20 @@ namespace FlyDisk.Engine
                 }
             }
 
-            if (_journal != null && buffer.Count == 0) _journal.Reset();
+            if (_journal != null && buffer.Count == 0) ResetJournalOrFault("写回提交后");
+        }
+
+        /// <summary>
+        /// W8.2-2：检查写回日志截断结果；失败置故障态并拒绝后续新写（旧日志保留可恢复）。
+        /// </summary>
+        private void ResetJournalOrFault(string context)
+        {
+            if (_journal == null) return;
+            if (!_journal.Reset(out string resetError))
+            {
+                _journalFaulted = true;
+                LogService.DebugFile($"写回日志重置失败（{context}，置故障态拒绝新写；旧日志保留可恢复）：{resetError}");
+            }
         }
 
         /// <summary>
@@ -636,7 +649,7 @@ namespace FlyDisk.Engine
             }
 
             // 全部脏块都已落盘：日志只用于崩溃恢复，可以截断。源写失败会提前抛出，不会走到这里。
-            if (_journal != null && _writeBack!.Count == 0) _journal.Reset();
+            if (_journal != null && _writeBack!.Count == 0) ResetJournalOrFault("写回批次落盘后");
         }
 
         /// <summary>拼整块用：L1 有就用 L1，否则从源读一整块（盘尾残块补零）。</summary>
@@ -1402,10 +1415,31 @@ namespace FlyDisk.Engine
             }
 
             // 日志容量：写前日志超过软上限时先刷源盘并截断；这一步失败就判写失败（尚未改缓冲）。
+            long journalNeeded = (long)prepared.Count * BlockSize + 24;
             if (_journal != null &&
-                _journal.Length + (long)prepared.Count * BlockSize + 24 > WriteBackJournal.MaxJournalBytes)
+                _journal.Length + journalNeeded > WriteBackJournal.EffectiveMaxJournalBytes)
             {
                 FlushAllLocked();
+                if (_journalFaulted) throw new IOException(Locale.T("engine.journal.faulted"));
+                // C-2：超软上限且缓冲已空时强制 Reset 并检查返回值；失败置故障态、拒绝新写，
+                // 旧日志保留可恢复（不再默默继续接收写）。
+                if (buffer.Count == 0 &&
+                    _journal.Length + journalNeeded > WriteBackJournal.EffectiveMaxJournalBytes)
+                {
+                    if (!_journal.Reset(out string resetError))
+                    {
+                        _journalFaulted = true;
+                        LogService.DebugFile(
+                            $"写回日志超过软上限且强制截断失败（拒绝新写，旧日志保留可恢复）：{resetError}");
+                        throw new IOException(Locale.T("engine.journal.faulted"));
+                    }
+                }
+                if (_journal.Length + journalNeeded > WriteBackJournal.EffectiveMaxJournalBytes)
+                {
+                    _journalFaulted = true;
+                    LogService.DebugFile("写回日志超过软上限，截断后仍放不下本次记录（拒绝新写）");
+                    throw new IOException(Locale.T("engine.journal.faulted"));
+                }
             }
 
             // 阶段 2：先为每块生成**最终整块数据**（不改动共享的旧缓冲），再写日志，最后才入表。
@@ -1433,10 +1467,9 @@ namespace FlyDisk.Engine
                 }
                 catch
                 {
-                    // 半条记录留在日志尾会挡住后续追加；这次写没有确认，清掉重来。
-                    // 清不掉就停止接收新写：继续写只会让“已确认”的数据失去日志保护。
+                    // W8.2-2（A-5）：Append 内部只截掉本次写入的半条记录，保留此前所有已确认记录；
+                    // 这里不再 Reset 整份日志、也不重新接收写——日志写入失败即置故障态拒绝新写。
                     _journalFaulted = true;
-                    _journal.Reset();
                     throw;
                 }
             }
