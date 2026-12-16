@@ -57,7 +57,7 @@ namespace FlyDisk.Engine
     /// 线程前提：SCSI 读写由库的 target 工作线程串行执行；写回模式下另有 <see cref="_flusher"/> 后台线程。
     /// 两者都通过 <see cref="_ioLock"/> 串行化，<see cref="_scratch"/> 与缓存/L2 不会并发访问。
     /// </summary>
-    public sealed class CachedPhysicalDisk : Disk, IFlushableBlockDevice
+    public sealed class CachedPhysicalDisk : Disk, IFlushableBlockDevice, IWriteGroupBlockDevice
     {
         private readonly int BlockSize;   // 本次会话的实际块大小（见 Models.BlockGeometry，不再固定 4096）
 
@@ -112,6 +112,24 @@ namespace FlyDisk.Engine
         private volatile bool _flushStop;
         private readonly WriteBackJournal? _journal;
         private readonly object _journalLock = new object();
+
+        // ===== W8.3 组提交（仅极速 + 写回 + 写回日志启用） =====
+        [ThreadStatic] private static WriteGroupState? _threadWriteGroup;
+
+        private sealed class GroupStagedWrite
+        {
+            public List<(long BlockIndex, byte[] Data)> Finals = new();
+            public long SectorCount;
+        }
+
+        private sealed class WriteGroupState
+        {
+            public CachedPhysicalDisk Owner = null!;
+            public List<GroupStagedWrite> Writes = new();
+            /// <summary>组内同一块被多次写时，后一次准备必须看到前一次的结果（与逐条写顺序一致）</summary>
+            public Dictionary<long, byte[]> Overlay = new();
+            public long PendingBytes;
+        }
         private readonly object _spaceLock = new object();
         private readonly object _writeGate = new object();
         private long _journalReservedBytes;
@@ -715,6 +733,157 @@ namespace FlyDisk.Engine
 
         /// <summary>本次启动是否因日志重放/忽略而要求停止时强制脏账本。</summary>
         public bool JournalNeedsDirtyLedger => _journalReplayed || _journalDirty;
+
+        #region W8.3 组提交接口
+
+        /// <summary>是否启用组提交（只有极速 + 写回 + 写回日志同时满足时为 true）</summary>
+        public bool WriteGroupEnabled => _writeBack != null && _journal != null;
+
+        public void BeginWriteGroup()
+        {
+            if (!WriteGroupEnabled) throw new NotSupportedException("write group requires deferred + journal");
+            if (_threadWriteGroup != null) throw new InvalidOperationException("nested write group");
+            Monitor.Enter(_writeGate);
+            try
+            {
+                if (TryGetWriteBackAbort(out string? abort)) throw new IOException(abort);
+                _threadWriteGroup = new WriteGroupState { Owner = this };
+            }
+            catch
+            {
+                Monitor.Exit(_writeGate);
+                throw;
+            }
+        }
+
+        public void AbortWriteGroup()
+        {
+            WriteGroupState? group = _threadWriteGroup;
+            if (group == null) return;
+            _threadWriteGroup = null;
+            group.Writes.Clear();
+            group.Overlay.Clear();
+            group.PendingBytes = 0;
+            Monitor.Exit(_writeGate);
+        }
+
+        public void CommitWriteGroup()
+        {
+            WriteGroupState? group = _threadWriteGroup;
+            if (group == null) throw new InvalidOperationException("no active write group");
+            if (!ReferenceEquals(group.Owner, this)) throw new InvalidOperationException("write group belongs to another disk");
+            _threadWriteGroup = null;
+            long reserved = 0;
+            bool inFlight = false;
+            try
+            {
+                if (group.Writes.Count == 0) return;
+                if (TryGetWriteBackAbort(out string? abort)) throw new IOException(abort);
+
+                var records = new List<IReadOnlyList<(long BlockIndex, byte[] Data)>>(group.Writes.Count);
+                long totalJournalBytes = 0;
+                foreach (GroupStagedWrite write in group.Writes)
+                {
+                    records.Add(write.Finals);
+                    totalJournalBytes += (long)write.Finals.Count * BlockSize + WriteBackJournal.RecordHeaderSize;
+                }
+
+                int timeoutMs = EffectiveWriteBackTimeoutMs;
+                long deadline = Stopwatch.GetTimestamp() +
+                                (long)(timeoutMs * (double)Stopwatch.Frequency / 1000.0);
+                if (!ReserveJournalSpace(totalJournalBytes, deadline, out string? reserveError))
+                    throw new IOException(reserveError ?? Locale.T("engine.writeback.degraded"));
+                reserved = totalJournalBytes;
+                inFlight = true;
+
+                try
+                {
+                    lock (_journalLock)
+                    {
+                        _journal!.AppendGroup(records);
+                        _journalReservedBytes -= reserved;
+                        if (_journalReservedBytes < 0) _journalReservedBytes = 0;
+                        reserved = 0;
+                    }
+                }
+                catch
+                {
+                    _journalFaulted = true;
+                    throw;
+                }
+
+                // 组 fsync 成功后才把整组放进 RAM 写回缓冲；此时才向 SCSI 层确认。
+                WriteBackBuffer buffer = _writeBack!;
+                lock (_ioLock)
+                {
+                    foreach (GroupStagedWrite write in group.Writes)
+                    {
+                        foreach ((long blockIndex, byte[] final) in write.Finals)
+                        {
+                            if (buffer.Contains(blockIndex)) buffer.Replace(blockIndex, final);
+                            else buffer.Add(blockIndex, final);
+                        }
+                        Interlocked.Increment(ref _writeCommands);
+                        Interlocked.Add(ref _writeSectors, write.SectorCount);
+                    }
+                }
+
+                if (inFlight)
+                {
+                    lock (_journalLock) _journalInFlight--;
+                    inFlight = false;
+                }
+                PulseSpace();
+                if (IsJournalHighWater()) _flushSignal?.Set();
+            }
+            finally
+            {
+                if (reserved > 0 || inFlight)
+                {
+                    lock (_journalLock)
+                    {
+                        _journalReservedBytes -= reserved;
+                        if (_journalReservedBytes < 0) _journalReservedBytes = 0;
+                        if (inFlight) _journalInFlight--;
+                    }
+                }
+                group.Writes.Clear();
+                group.Overlay.Clear();
+                group.PendingBytes = 0;
+                PulseSpace();
+                Monitor.Exit(_writeGate);
+            }
+        }
+
+        private void StageWriteInGroup(WriteGroupState group, long offset, byte[] data,
+            long firstBlock, long lastBlock, long sectorCount)
+        {
+            WriteBackBuffer buffer = _writeBack!;
+            int timeoutMs = EffectiveWriteBackTimeoutMs;
+            long deadline = Stopwatch.GetTimestamp() +
+                            (long)(timeoutMs * (double)Stopwatch.Frequency / 1000.0);
+
+            if (TryGetWriteBackAbort(out string? abort)) throw new IOException(abort);
+            long rangeBlocks = lastBlock - firstBlock + 1;
+            long neededBytes = rangeBlocks * BlockSize;
+            if (!WaitForBufferSpace(group.PendingBytes + neededBytes, deadline, out string? bufferError))
+                throw new IOException(bufferError ?? Locale.T("engine.writeback.degraded"));
+
+            List<(long BlockIndex, byte[] Data)> finals;
+            lock (_ioLock)
+            {
+                if (TryGetWriteBackAbort(out string? prepareAbort)) throw new IOException(prepareAbort);
+                finals = PrepareWriteBackFinalsLocked(buffer, offset, data, firstBlock, lastBlock, group.Overlay);
+                foreach ((long blockIndex, byte[] final) in finals)
+                {
+                    group.Overlay[blockIndex] = final;
+                }
+            }
+            group.Writes.Add(new GroupStagedWrite { Finals = finals, SectorCount = sectorCount });
+            group.PendingBytes += neededBytes;
+        }
+
+        #endregion
 
         /// <summary>尚未落盘的脏块数（UI 快照用；与写回线程并发读安全）。</summary>
         public int PendingWriteBlocks => _writeBack?.Count ?? 0;
@@ -1429,7 +1598,7 @@ namespace FlyDisk.Engine
                     }
 
                     // 2) 锁外等待缓冲空间
-                    if (!WaitForBufferSpace(rangeBlocks, deadline, out string? bufferError))
+                    if (!WaitForBufferSpace(rangeBlocks * BlockSize, deadline, out string? bufferError))
                         throw new IOException(bufferError ?? Locale.T("engine.writeback.degraded"));
 
                     // 3) 准备整块（只短暂持 _ioLock；源盘错误在这里抛出，尚未改缓冲/日志）
@@ -1496,7 +1665,8 @@ namespace FlyDisk.Engine
         }
 
         private List<(long BlockIndex, byte[] Data)> PrepareWriteBackFinalsLocked(WriteBackBuffer buffer,
-            long offset, byte[] data, long firstBlock, long lastBlock)
+            long offset, byte[] data, long firstBlock, long lastBlock,
+            Dictionary<long, byte[]>? overlay = null)
         {
             var prepared = new List<(long BlockIndex, byte[] Data, bool IsNew)>();
             for (long blockIndex = firstBlock; blockIndex <= lastBlock; blockIndex++)
@@ -1507,7 +1677,11 @@ namespace FlyDisk.Engine
                 int count = (int)(copyEnd - copyStart);
                 if (count <= 0) continue;
 
-                if (buffer.TryGetBuffer(blockIndex, out byte[] existing))
+                if (overlay != null && overlay.TryGetValue(blockIndex, out byte[]? staged))
+                {
+                    prepared.Add((blockIndex, staged, false));
+                }
+                else if (buffer.TryGetBuffer(blockIndex, out byte[] existing))
                 {
                     prepared.Add((blockIndex, existing, false));
                 }
@@ -1617,11 +1791,10 @@ namespace FlyDisk.Engine
             }
         }
 
-        private bool WaitForBufferSpace(long rangeBlocks, long deadline, out string? failure)
+        private bool WaitForBufferSpace(long needed, long deadline, out string? failure)
         {
             failure = null;
             WriteBackBuffer buffer = _writeBack!;
-            long needed = rangeBlocks * BlockSize;
             while (true)
             {
                 if (TryGetWriteBackAbort(out failure)) return false;
@@ -1728,10 +1901,19 @@ namespace FlyDisk.Engine
                 // 安全模式（WriteThrough）继续走下面的原路径。
                 if (_writeBack != null)
                 {
-                    // A-2a：写回路径自己管理锁（等待/fsync 不持 _ioLock）
-                    WriteBackToBuffer(offset, data, firstBlock, lastBlock);
-                    Interlocked.Increment(ref _writeCommands);
-                    Interlocked.Add(ref _writeSectors, sectorCount);
+                    WriteGroupState? group = _threadWriteGroup;
+                    if (group != null && ReferenceEquals(group.Owner, this))
+                    {
+                        // W8.3：组提交路径先暂存整块，等组 fsync 成功后由 CommitWriteGroup 入缓冲并计数
+                        StageWriteInGroup(group, offset, data, firstBlock, lastBlock, sectorCount);
+                    }
+                    else
+                    {
+                        // A-2a：写回路径自己管理锁（等待/fsync 不持 _ioLock）
+                        WriteBackToBuffer(offset, data, firstBlock, lastBlock);
+                        Interlocked.Increment(ref _writeCommands);
+                        Interlocked.Add(ref _writeSectors, sectorCount);
+                    }
                     return;
                 }
 

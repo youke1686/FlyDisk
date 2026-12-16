@@ -621,6 +621,95 @@ namespace FlyDisk.Engine
             }
         }
 
+        /// <summary>
+        /// W8.3：追加一组记录，整组只做一次 Flush(true)。
+        /// 组内任意记录写入/校验失败或 fsync 失败时，只把文件截回 <c>groupStart</c>（尚未确认的尾部），
+        /// 保留此前已经通过 Append/AppendGroup 确认的记录；截断失败才进入故障态（拒绝新写）。
+        /// 进组前先完成全部参数校验，避免参数错误写出半组数据。
+        /// </summary>
+        public void AppendGroup(IReadOnlyList<IReadOnlyList<(long BlockIndex, byte[] Data)>> records)
+        {
+            if (_faulted) throw new IOException(Locale.T("engine.journal.faulted"));
+            if (records == null) throw new ArgumentNullException(nameof(records));
+            if (records.Count == 0) return;
+
+            var prepared = new List<(byte[] Header, IReadOnlyList<(long BlockIndex, byte[] Data)> Blocks)>(
+                records.Count);
+            foreach (IReadOnlyList<(long BlockIndex, byte[] Data)> blocks in records)
+            {
+                if (blocks == null) throw new ArgumentNullException(nameof(records));
+                if (blocks.Count == 0) continue;
+                if (blocks.Count > int.MaxValue / Math.Max(1, _blockSize))
+                    throw new IOException("写回日志记录过大");
+
+                long dataLength = (long)blocks.Count * _blockSize;
+                if (dataLength > MaxRecordBytes) throw new IOException("写回日志单条记录超过 8 MiB");
+
+                long firstBlock = blocks[0].BlockIndex;
+                for (int i = 0; i < blocks.Count; i++)
+                {
+                    if (blocks[i].BlockIndex != firstBlock + i)
+                        throw new ArgumentException("写回日志要求连续块号", nameof(records));
+                    if (blocks[i].Data.Length != _blockSize)
+                        throw new ArgumentException("写回日志块大小不一致", nameof(records));
+                }
+
+                byte[] header = new byte[RecordHeaderSize];
+                BitConverter.TryWriteBytes(header.AsSpan(0, 8), firstBlock);
+                BitConverter.TryWriteBytes(header.AsSpan(8, 4), blocks.Count);
+                BitConverter.TryWriteBytes(header.AsSpan(12, 4), (int)dataLength);
+
+                uint crc = Crc32.Start();
+                crc = Crc32.Update(crc, header, 0, 16);
+                foreach ((long _, byte[] data) in blocks)
+                {
+                    crc = Crc32.Update(crc, data, 0, data.Length);
+                }
+                crc = Crc32.Finish(crc);
+                BitConverter.TryWriteBytes(header.AsSpan(16, 4), crc);
+                prepared.Add((header, blocks));
+            }
+
+            if (prepared.Count == 0) return;
+            long groupStart = _stream.Length;
+            try
+            {
+                TriggerFault("append-group-write", 0);
+                _stream.Position = groupStart;
+                long writeIndex = 1;
+                foreach ((byte[] header, IReadOnlyList<(long BlockIndex, byte[] Data)> blocks) in prepared)
+                {
+                    _stream.Write(header, 0, header.Length);
+                    foreach ((long _, byte[] data) in blocks)
+                    {
+                        TriggerFault("append-group-write", writeIndex++);
+                        _stream.Write(data, 0, data.Length);
+                    }
+                }
+                TriggerFault("append-group-flush", 0);
+                _stream.Flush(true);
+            }
+            catch
+            {
+                // 未 fsync 的整组都不可信：整组截回 groupStart，保留之前已确认的记录。
+                try
+                {
+                    TriggerFault("append-group-setlength", groupStart);
+                    _stream.SetLength(groupStart);
+                    _stream.Position = groupStart;
+                    TriggerFault("append-group-truncate-flush", groupStart);
+                    _stream.Flush(true);
+                }
+                catch (Exception truncError)
+                {
+                    _faulted = true;
+                    LogService.DebugFile($"写回日志组截断失败（保留文件，拒绝新写）：{truncError.Message}");
+                    try { _stream.Dispose(); } catch { /* 已故障 */ }
+                }
+                throw;
+            }
+        }
+
         /// <summary>清空日志（源盘已全部落盘后调用）。返回 false 时 <paramref name="error"/> 给出原因。</summary>
         public bool Reset(out string error)
         {

@@ -36,6 +36,14 @@ namespace SCSI
             m_disks = disks;
         }
 
+        // FlyDisk 增量（W8.3）：取指定 LUN 的后端盘；ScsiParallelTarget 用它判断能否做写回日志组提交。
+        public Disk GetDisk(LUNStructure lun)
+        {
+            ushort index = lun;
+            if (index >= m_disks.Count) return null;
+            return m_disks[index];
+        }
+
         /// <summary>
         /// This implementation is not thread-safe.
         /// </summary>

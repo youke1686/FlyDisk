@@ -102,6 +102,7 @@ namespace FlyDisk.Engine
             }
 
             public bool TryDequeueNow(out WorkItem? item) => _queue.TryDequeue(out item);
+            public bool TryPeek(out WorkItem? item) => _queue.TryPeek(out item);
 
             public void Stop()
             {
@@ -133,6 +134,12 @@ namespace FlyDisk.Engine
         private long _workersFaulted;
         private volatile bool _stopped;
         private long _pendingFlushes;
+
+        // W8.3：写回日志组提交。只按当前已排队的写成组，队空立即提交（QD1 不额外等待）。
+        private const int MaxWriteGroupRecords = 64;
+        private const int MaxWriteGroupBytes = 2 * 1024 * 1024;
+        private long _writeGroups;
+        private long _groupedWriteRecords;
 
         /// <summary>测试注入：命令执行前调用，可抛异常模拟 worker 异常（默认 null）</summary>
         internal static Action<byte[]>? CommandFaultHook;
@@ -380,28 +387,225 @@ namespace FlyDisk.Engine
 
         private bool IsWriteDone(long writeSeq) => Volatile.Read(ref _writesCompleted) >= writeSeq;
 
-        /// <summary>写 worker：严格 FIFO；完成后注销范围并推进已完成序号</summary>
+        /// <summary>写 worker：严格 FIFO；W8.3 下把排队中的连续 WRITE 合成一个日志组</summary>
         private void ProcessWriteQueue()
         {
             while (true)
             {
-                WorkItem? item;
-                if (!_writeQueue.TryDequeue(out item) || item == null) return;
+                WorkItem? first;
+                if (!_writeQueue.TryDequeue(out first) || first == null) return;
 
                 if (_stopped || WorkersFaulted)
                 {
-                    CompleteQueuedWithError(item);
+                    CompleteQueuedWithError(first);
                     return;
                 }
-                if (!ExecuteOne(item)) return;
 
-                lock (_writeGate)
+                if (!TryGetWriteGroupDevice(first, out IWriteGroupBlockDevice? device))
+                {
+                    if (!ExecuteOne(first)) return;
+                    MarkWriteCompleted(first);
+                    continue;
+                }
+
+                var group = new List<WorkItem> { first };
+                long groupBytes = first.Data.Length;
+                bool stopAfterFua = IsFuaWrite(first.CommandBytes);
+                while (!stopAfterFua && group.Count < MaxWriteGroupRecords && groupBytes < MaxWriteGroupBytes)
+                {
+                    if (!_writeQueue.TryPeek(out WorkItem? next) || next == null) break;
+                    if (next.Lun != first.Lun) break;
+                    if (!IsWriteCommand(next.CommandBytes)) break;
+                    if (!_writeQueue.TryDequeueNow(out next) || next == null) break;
+                    group.Add(next);
+                    groupBytes += next.Data.Length;
+                    if (IsFuaWrite(next.CommandBytes)) stopAfterFua = true;
+                }
+
+                if (group.Count == 1)
+                {
+                    // QD1 / 队列里只有一条写：不额外套组提交外壳，走原单条路径（一次 fsync）
+                    if (!ExecuteOne(first)) return;
+                    MarkWriteCompleted(first);
+                    continue;
+                }
+
+                if (!ExecuteWriteGroup(group, device!)) return;
+            }
+        }
+
+        private bool TryGetWriteGroupDevice(WorkItem item, out IWriteGroupBlockDevice? device)
+        {
+            device = null;
+            if (!IsWriteCommand(item.CommandBytes)) return false;
+            try
+            {
+                var disk = _inner.GetDisk(item.Lun);
+                if (disk is IWriteGroupBlockDevice groupDevice && groupDevice.WriteGroupEnabled)
+                {
+                    device = groupDevice;
+                    return true;
+                }
+            }
+            catch
+            {
+                // 取 LUN 后端失败时退回单条执行（由内层给出标准 SCSI 错误）
+            }
+            return false;
+        }
+
+        private static bool IsFuaWrite(byte[] cdb)
+        {
+            if (cdb == null || cdb.Length < 2) return false;
+            switch (cdb[0])
+            {
+                case 0x2A: // WRITE(10)
+                case 0xAA: // WRITE(12)
+                case 0x8A: // WRITE(16)
+                    return (cdb[1] & 0x08) != 0;
+                default:
+                    return false;
+            }
+        }
+
+        private void MarkWriteCompleted(WorkItem item)
+        {
+            lock (_writeGate)
+            {
+                _inFlightWriteRanges.Remove(item.WriteSeq);
+                if (item.WriteSeq > _writesCompleted) _writesCompleted = item.WriteSeq;
+                Monitor.PulseAll(_writeGate);
+            }
+        }
+
+        /// <summary>
+        /// W8.3：执行一组 WRITE。Begin 后逐条交给内层（CachedPhysicalDisk 只暂存整块），
+        /// 最后一次 Commit（组 fsync + 入缓冲）成功后才按原写序回调确认。
+        /// </summary>
+        private bool ExecuteWriteGroup(List<WorkItem> group, IWriteGroupBlockDevice device)
+        {
+            long begin = Stopwatch.GetTimestamp();
+            foreach (WorkItem item in group)
+            {
+                Interlocked.Decrement(ref _queueDepth);
+                Interlocked.Add(ref _queueWaitTicks, begin - item.EnqueuedTicks);
+            }
+
+            int count = group.Count;
+            var statuses = new SCSIStatusCodeName[count];
+            var responses = new byte[count][];
+            for (int i = 0; i < count; i++)
+            {
+                statuses[i] = SCSIStatusCodeName.CheckCondition;
+                responses[i] = Array.Empty<byte>();
+            }
+
+            bool groupActive = false;
+            try
+            {
+                device.BeginWriteGroup();
+                groupActive = true;
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"[W8.3] 写回组开始失败（整组错误完成）：{ex.Message}");
+                return CompleteWriteGroup(group, statuses, responses, begin);
+            }
+
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    WorkItem item = group[i];
+                    try
+                    {
+                        CommandFaultHook?.Invoke(item.CommandBytes);
+                        statuses[i] = _inner.ExecuteCommand(item.CommandBytes, item.Lun, item.Data, out byte[] response);
+                        responses[i] = response ?? Array.Empty<byte>();
+                    }
+                    catch (Exception ex)
+                    {
+                        LogService.DebugFile($"[W8.2-7] SCSI 写命令执行异常（{ex.GetType().Name}）：{ex.Message}");
+                        try { device.AbortWriteGroup(); } catch { /* 清理失败仍按故障收尾 */ }
+                        groupActive = false;
+                        FailWriteGroupWithWorkerFault(group, ex);
+                        return false;
+                    }
+                }
+
+                try
+                {
+                    device.CommitWriteGroup();
+                    groupActive = false;
+                }
+                catch (Exception ex)
+                {
+                    groupActive = false;
+                    LogService.DebugFile($"[W8.3] 写回组提交失败（{count} 条命令未确认）：{ex.Message}");
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (statuses[i] == SCSIStatusCodeName.Good)
+                        {
+                            statuses[i] = SCSIStatusCodeName.CheckCondition;
+                            responses[i] = Array.Empty<byte>();
+                        }
+                    }
+                }
+
+                return CompleteWriteGroup(group, statuses, responses, begin);
+            }
+            catch
+            {
+                if (groupActive)
+                {
+                    try { device.AbortWriteGroup(); } catch { /* 已故障 */ }
+                }
+                throw;
+            }
+        }
+
+        private bool CompleteWriteGroup(List<WorkItem> group, SCSIStatusCodeName[] statuses,
+            byte[][] responses, long begin)
+        {
+            Interlocked.Add(ref _execTicks, (Stopwatch.GetTimestamp() - begin) * group.Count);
+            for (int i = 0; i < group.Count; i++)
+            {
+                Interlocked.Increment(ref _commands);
+                InvokeCallbackSafely(group[i], statuses[i], responses[i] ?? Array.Empty<byte>());
+            }
+            lock (_writeGate)
+            {
+                foreach (WorkItem item in group)
                 {
                     _inFlightWriteRanges.Remove(item.WriteSeq);
                     if (item.WriteSeq > _writesCompleted) _writesCompleted = item.WriteSeq;
-                    Monitor.PulseAll(_writeGate);
                 }
+                Monitor.PulseAll(_writeGate);
             }
+            Interlocked.Increment(ref _writeGroups);
+            Interlocked.Add(ref _groupedWriteRecords, group.Count);
+            return true;
+        }
+
+        private void FailWriteGroupWithWorkerFault(List<WorkItem> group, Exception ex)
+        {
+            bool first = Interlocked.Exchange(ref _workersFaulted, 1) == 0;
+            if (first)
+            {
+                LogService.DebugFile(
+                    $"[W8.2-7] SCSI write group exception isolated: {ex.GetType().Name}: {ex.Message}; faulting group and pending commands");
+            }
+            else
+            {
+                LogService.DebugFile($"[W8.2-7] SCSI write group exception (already faulted): {ex.GetType().Name}: {ex.Message}");
+            }
+            foreach (WorkItem item in group)
+            {
+                Interlocked.Increment(ref _commands);
+                InvokeCallbackSafely(item, SCSIStatusCodeName.CheckCondition, Array.Empty<byte>());
+            }
+            FailAllPendingCommands();
+            ReleaseWaitingReads();
         }
 
         /// <summary>其余命令 worker（全部不耗时；FLUSH 不走这里）</summary>
@@ -644,6 +848,12 @@ namespace FlyDisk.Engine
 
         /// <summary>当前积压的命令数</summary>
         public long CurrentQueueDepth => Interlocked.Read(ref _queueDepth);
+
+        /// <summary>W8.3：实际执行过的写回日志组数（测试/诊断用）</summary>
+        public long WriteGroupsTotal => Interlocked.Read(ref _writeGroups);
+
+        /// <summary>W8.3：按组提交的写命令总数（测试/诊断用）</summary>
+        public long GroupedWriteRecordsTotal => Interlocked.Read(ref _groupedWriteRecords);
 
         private double AverageMicroseconds(ref long ticksField)
         {

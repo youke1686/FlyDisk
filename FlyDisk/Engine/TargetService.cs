@@ -2113,6 +2113,10 @@ namespace FlyDisk.Engine
                     : $"命令 {shim.CommandCount} 条：排队均 {shim.AverageQueueWaitMicroseconds:F1} µs" +
                       $"（峰值队列 {shim.PeakQueueDepth}），执行均 {shim.AverageExecMicroseconds:F1} µs";
 
+                string writeGroups = shim == null
+                    ? string.Empty
+                    : $"；写组 {shim.WriteGroupsTotal}（{shim.GroupedWriteRecordsTotal} 写）";
+
                 string phases = disk == null
                     ? string.Empty
                     : $"；三相 1/2/3 = {disk.AveragePhase1Microseconds:F1} / {disk.AveragePhase2Microseconds:F1}" +
@@ -2158,7 +2162,7 @@ namespace FlyDisk.Engine
                       $"（取响应 {server.AverageDequeueMicroseconds:F1} / 空判 {server.AveragePeekMicroseconds:F1}" +
                       $" / 组包 {server.AverageBuildMicroseconds:F1} / 送 {server.AverageSendMicroseconds:F1}）";
 
-                LogService.DebugFile($"[W8.1 perf] {commands}{fastPath}{phases}{hits}{transport}{source}");
+                LogService.DebugFile($"[W8.1 perf] {commands}{writeGroups}{fastPath}{phases}{hits}{transport}{source}");
             }
             catch (Exception ex)
             {
