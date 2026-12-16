@@ -56,7 +56,7 @@
 | 事项 | 现状 / 卡点 / 计划 |
 |---|---|
 | **测试工程在仓库外** | UI 测试源在 `D:\机械增压\_测试`（557 项），当前仓库只有 `w81_bench.ps1` 与诊断脚本；长期考虑把可公开的测试/基准迁入仓库，或至少加一份最小 smoke 脚本。 |
-| **发布流程自动化** | 目前手动构建 + 打包 + 创建 Release；可加脚本 / GitHub Actions，统一版本号、zip 命名、校验和与 Release 说明（当前发布仓库 `XuanJade/HDD-Supercharger`）。 |
+| **发布流程自动化** | 目前手动构建两套包（自包含 + 框架依赖单文件）+ 打包 + 创建 Release；可加脚本 / GitHub Actions，统一版本号、zip 命名、校验和与 Release 说明（当前发布仓库 `XuanJade/HDD-Supercharger`）。 |
 | **贡献流程 / issue 模板** | 目前直接提 PR / Issue；需明确开发前 issue 确认、bug 报告模板（系统信息、盘型号、模式、日志片段）。 |
 | **更新检查** | `UpdateService` 已指向发布仓库 `main` 的 csproj；若仓库默认分支或项目路径变化会静默失效（只影响提示，不影响程序）。长期可改用 GitHub Releases API / `releases/latest`。 |
 

@@ -120,7 +120,16 @@
 
 > 需要：Windows 10 / 11（64 位）、管理员权限；一块**不是系统盘、不是程序所在盘、不是页面文件所在盘**的机械硬盘。建议先用不重要的数据或小号测试。
 
-1. 打开 [Releases](https://github.com/XuanJade/HDD-Supercharger/releases)，下载最新的 `FlyDisk-v0.9.0-beta-win-x64.zip`。
+Releases 里同时提供两个包，**功能完全相同**，区别只在 .NET 10 运行时的分发方式：
+
+| 包 | 文件名 | 体积 | 运行前需要装运行时吗？ | 适合 |
+| :--- | :--- | :---: | :--- | :--- |
+| **完整版（自包含）** | `FlyDisk-v0.9.0-beta-win-x64.zip` | 约 56 MB | **不需要**，运行时已打包 | 想解压即用、拷给别人用 |
+| **轻量版（框架依赖）** | `FlyDisk-v0.9.0-beta-win-x64-lite.zip` | 约 4 MB | **需要** .NET 10 Desktop Runtime（x64） | 已经装过 / 愿意装官方运行时 |
+
+轻量版所需的运行时请从微软官方下载页安装：[dotnet.microsoft.com/download/dotnet/10.0](https://dotnet.microsoft.com/download/dotnet/10.0)（选择 **.NET Desktop Runtime 10.0.x → Windows x64**）。完整版无需额外安装。
+
+1. 打开 [Releases](https://github.com/XuanJade/HDD-Supercharger/releases)，按上表选一个包下载。
 2. 解压到任意目录，右键 `FlyDisk.exe` → **以管理员身份运行**。
 3. 在主页点「**启动加速**」，选中要加速的机械盘，按提示确认占用与风险。
 4. 想更快可以给它配一个 **L2 缓存卷**（推荐 SSD）；不配也能只用内存缓存。
