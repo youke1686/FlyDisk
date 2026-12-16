@@ -225,7 +225,7 @@ namespace FlyDisk
                 return;
             }
 
-            string root = _volumeBox.Items[_volumeBox.SelectedIndex].ToString()!.Split(' ')[0] + "\\";
+            string root = _volumeBox.Items[_volumeBox.SelectedIndex].ToString()!.Split(' ')[0];
             int sizeMiB = SizeChoicesMiB[_sizeBox.SelectedIndex];
             long totalBytes = (long)sizeMiB * 1024 * 1024;
 
