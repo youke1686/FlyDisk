@@ -119,7 +119,16 @@ Open [原理演示.html](../原理演示.html) for the interactive explanation (
 
 > Requirements: Windows 10/11 x64, administrator rights, and an HDD that is **not** the system disk, the program disk, or the page-file disk. Try it on data you can afford to lose first.
 
-1. Open [Releases](https://github.com/XuanJade/HDD-Supercharger/releases) and download `FlyDisk-v0.9.0-beta-win-x64.zip`.
+Two packages are published. They are **functionally identical**; only the .NET 10 runtime packaging differs:
+
+| Package | File | Size | Runtime needed first? | Best for |
+| :--- | :--- | :---: | :--- | :--- |
+| **Full (self-contained)** | `FlyDisk-v0.9.0-beta-win-x64.zip` | ~56 MB | **No** — runtime included | Plug and play, easy to share |
+| **Lite (framework-dependent)** | `FlyDisk-v0.9.0-beta-win-x64-lite.zip` | ~4 MB | **Yes** — .NET 10 Desktop Runtime (x64) | Already installed / happy to install it |
+
+For the lite package, install the runtime from Microsoft's official page: [dotnet.microsoft.com/download/dotnet/10.0](https://dotnet.microsoft.com/download/dotnet/10.0) (choose **.NET Desktop Runtime 10.0.x → Windows x64**). The full package needs no extra install.
+
+1. Open [Releases](https://github.com/XuanJade/HDD-Supercharger/releases) and download the package you chose above.
 2. Extract it anywhere and run `FlyDisk.exe` **as administrator**.
 3. Click **Start acceleration**, select the HDD and confirm the occupancy/risk prompts.
 4. Optionally add an **L2 cache** on an SSD; L1 works without it.
