@@ -53,6 +53,10 @@ namespace FlyDisk.Theming
         public Color WarningText { get; init; }
         /// <summary>错误文字（选盘窗口里"会阻止启动"的硬拦原因，行首带 ❌）</summary>
         public Color DangerText { get; init; }
+        /// <summary>T6 强警告背景（W8.2-1 写回日志）：浅色浅红底 / 深色深红底</summary>
+        public Color DangerBackground { get; init; }
+        /// <summary>T6 强警告文字：浅色黑字 / 深色白字</summary>
+        public Color DangerForeground { get; init; }
 
         // ===== 按钮与选择 =====
         public Color ControlBg { get; init; }
@@ -61,6 +65,22 @@ namespace FlyDisk.Theming
         public Color SelectionText { get; init; }
         /// <summary>菜单栏 / 状态栏底色</summary>
         public Color MenuBg { get; init; }
+
+        // ===== 现代化界面（AntdUI 主框架）用的语义色 =====
+        /// <summary>左侧导航栏底色（与窗体底色区分开）</summary>
+        public Color SidebarBg { get; init; }
+        /// <summary>卡片 / 悬浮面板底色</summary>
+        public Color CardBg { get; init; }
+        /// <summary>日志区底色（等宽字体终端观感）</summary>
+        public Color LogBg { get; init; }
+        /// <summary>Ant Design 主色（启动按钮 / 选中导航）</summary>
+        public Color Accent { get; init; }
+        /// <summary>主色悬停</summary>
+        public Color AccentHover { get; init; }
+        /// <summary>主色浅底（选中行 / 标签底）</summary>
+        public Color AccentSoft { get; init; }
+        /// <summary>成功色</summary>
+        public Color SuccessText { get; init; }
 
         // ===== 自绘：简要页的灰阶 =====
         public Color BarTrack { get; init; }
@@ -94,22 +114,34 @@ namespace FlyDisk.Theming
         {
             IsDark = false,
 
-            WindowBg = SystemColors.Control,
+            // 2026-12-10 AntdUI 美化：浅色从"系统灰"换成中性冷灰 + 白色卡片，
+            // 与 Ant Design 的观感一致；深色仍是成对翻转（见下）。
+            WindowBg = Color.FromArgb(0xF3, 0xF5, 0xF9),
             CanvasBg = Color.White,
-            InputBg = SystemColors.Window,
-            Border = SystemColors.ControlDark,
+            InputBg = Color.White,
+            Border = Color.FromArgb(0xDC, 0xE1, 0xE8),
 
-            TextPrimary = SystemColors.ControlText,
-            TextSecondary = SystemColors.GrayText,
-            TextDisabled = SystemColors.GrayText,
-            WarningText = Color.FromArgb(160, 80, 0),
-            DangerText = Color.FromArgb(0xC0, 0x28, 0x28),
+            TextPrimary = Color.FromArgb(0x1F, 0x23, 0x29),
+            TextSecondary = Color.FromArgb(0x64, 0x6A, 0x73),
+            TextDisabled = Color.FromArgb(0xA8, 0xAE, 0xB8),
+            WarningText = Color.FromArgb(0xB4, 0x53, 0x09),
+            DangerText = Color.FromArgb(0xD9, 0x2D, 0x20),
+            DangerBackground = Color.FromArgb(0xFD, 0xEC, 0xEC),
+            DangerForeground = Color.FromArgb(0x1F, 0x1F, 0x1F),
 
-            ControlBg = SystemColors.Control,
-            ControlHover = SystemColors.ControlLight,
-            SelectionBg = SystemColors.Highlight,
-            SelectionText = SystemColors.HighlightText,
-            MenuBg = SystemColors.Control,
+            ControlBg = Color.White,
+            ControlHover = Color.FromArgb(0xF2, 0xF4, 0xF8),
+            SelectionBg = Color.FromArgb(0xE8, 0xF1, 0xFF),
+            SelectionText = Color.FromArgb(0x1F, 0x23, 0x29),
+            MenuBg = Color.White,
+
+            SidebarBg = Color.White,
+            CardBg = Color.White,
+            LogBg = Color.FromArgb(0xF7, 0xF8, 0xFA),
+            Accent = Color.FromArgb(0x16, 0x77, 0xFF),
+            AccentHover = Color.FromArgb(0x40, 0x96, 0xFF),
+            AccentSoft = Color.FromArgb(0xE8, 0xF1, 0xFF),
+            SuccessText = Color.FromArgb(0x2E, 0xA1, 0x21),
 
             BarTrack = Color.FromArgb(0xF0, 0xF0, 0xF0),
             BarBorder = Color.FromArgb(0xA0, 0xA0, 0xA0),
@@ -134,22 +166,32 @@ namespace FlyDisk.Theming
         {
             IsDark = true,
 
-            WindowBg = Color.FromArgb(0x1E, 0x1E, 0x1E),
-            CanvasBg = Color.FromArgb(0x1E, 0x1E, 0x1E),
-            InputBg = Color.FromArgb(0x2D, 0x2D, 0x30),
-            Border = Color.FromArgb(0x3F, 0x3F, 0x46),
+            WindowBg = Color.FromArgb(0x13, 0x13, 0x18),
+            CanvasBg = Color.FromArgb(0x1C, 0x1C, 0x22),
+            InputBg = Color.FromArgb(0x26, 0x26, 0x2D),
+            Border = Color.FromArgb(0x35, 0x35, 0x3D),
 
-            TextPrimary = Color.FromArgb(0xE6, 0xE6, 0xE6),
-            TextSecondary = Color.FromArgb(0x9A, 0x9A, 0x9A),
-            TextDisabled = Color.FromArgb(0x6A, 0x6A, 0x6A),
+            TextPrimary = Color.FromArgb(0xE8, 0xEA, 0xED),
+            TextSecondary = Color.FromArgb(0x9A, 0xA0, 0xAA),
+            TextDisabled = Color.FromArgb(0x6A, 0x70, 0x7A),
             WarningText = Color.FromArgb(0xE0, 0xA0, 0x50),
             DangerText = Color.FromArgb(0xF0, 0x6B, 0x6B),
+            DangerBackground = Color.FromArgb(0x4A, 0x0F, 0x0F),
+            DangerForeground = Color.FromArgb(0xFF, 0xFF, 0xFF),
 
-            ControlBg = Color.FromArgb(0x33, 0x33, 0x37),
-            ControlHover = Color.FromArgb(0x3E, 0x3E, 0x42),
-            SelectionBg = Color.FromArgb(0x26, 0x4F, 0x78),
+            ControlBg = Color.FromArgb(0x26, 0x26, 0x2D),
+            ControlHover = Color.FromArgb(0x30, 0x30, 0x38),
+            SelectionBg = Color.FromArgb(0x1F, 0x3A, 0x5F),
             SelectionText = Color.FromArgb(0xFF, 0xFF, 0xFF),
-            MenuBg = Color.FromArgb(0x2D, 0x2D, 0x30),
+            MenuBg = Color.FromArgb(0x1A, 0x1A, 0x1F),
+
+            SidebarBg = Color.FromArgb(0x1A, 0x1A, 0x1F),
+            CardBg = Color.FromArgb(0x20, 0x20, 0x27),
+            LogBg = Color.FromArgb(0x11, 0x11, 0x15),
+            Accent = Color.FromArgb(0x16, 0x77, 0xFF),
+            AccentHover = Color.FromArgb(0x40, 0x96, 0xFF),
+            AccentSoft = Color.FromArgb(0x1B, 0x3A, 0x5C),
+            SuccessText = Color.FromArgb(0x49, 0xAA, 0x3F),
 
             BarTrack = Color.FromArgb(0x2A, 0x2A, 0x2A),
             BarBorder = Color.FromArgb(0x5A, 0x5A, 0x5A),

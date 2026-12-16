@@ -32,6 +32,24 @@ namespace FlyDisk.Models
         Speed = 1,
     }
 
+    /// <summary>
+    /// 界面上的**三选一档位**（需求 7）。内部仍用「模式 + 掉电保护」两个字段表达，
+    /// 这里只是把它们合成一个可读的档位，避免「模式」和「掉电保护」两个正交控件让用户猜。
+    ///
+    /// 对应关系：安全 = 写透传；极速 = RAM 写回（掉电丢 ≤ 写回窗口）；极速·断电保护 = 先写 wb.journal（需 L2）。
+    /// </summary>
+    public enum ModeTier
+    {
+        /// <summary>安全模式：写透传，ACK 即源盘</summary>
+        Safe = 0,
+
+        /// <summary>极速模式：RAM 写回，掉电丢最多一个写回窗口</summary>
+        Speed = 1,
+
+        /// <summary>极速模式（断电保护）：先落 L2 写回日志再确认，**需要该盘启用 L2**</summary>
+        SpeedProtected = 2,
+    }
+
     /// <summary>写策略：透传 / 延迟写回。</summary>
     public enum WritePolicy
     {
@@ -75,6 +93,24 @@ namespace FlyDisk.Models
 
         /// <summary>该盘启动后是否预热（仅极速模式且全局 EnablePreheat 开启时生效）。</summary>
         public bool PreheatEnabled { get; set; } = true;
+
+        /// <summary>
+        /// 解析成界面上的三档（需求 7）：安全 / 极速 / 极速·断电保护。
+        /// **旧配置自动映射**：safe → 安全；speed + JournalEnabled → 极速·保护；speed → 极速。
+        /// </summary>
+        public ModeTier ResolveTier()
+            => Resolve() != CacheMode.Speed ? ModeTier.Safe
+               : JournalEnabled ? ModeTier.SpeedProtected : ModeTier.Speed;
+
+        /// <summary>把三档写回「模式 + 掉电保护」两个字段（UI 只在确定时调用）。</summary>
+        public void ApplyTier(ModeTier tier)
+        {
+            Mode = tier == ModeTier.Safe ? "safe" : "speed";
+            JournalEnabled = tier == ModeTier.SpeedProtected;
+        }
+
+        /// <summary>该档位是否**必须**有可用的 L2（极速·断电保护要写 wb.journal 到 L2 卷上）。</summary>
+        public static bool RequiresL2(ModeTier tier) => tier == ModeTier.SpeedProtected;
 
         /// <summary>逐字段深拷贝（全部是字符串 / 值类型，浅拷贝即深拷贝）——模式管理窗口在副本上编辑用。</summary>
         public DiskModeConfig Clone() => (DiskModeConfig)MemberwiseClone();
@@ -194,9 +230,12 @@ namespace FlyDisk.Models
         /// <summary>read-around 的块数（仅极速；PR2 接入时按块大小与单次回源上限再夹取）。</summary>
         public int ReadAroundBlocks { get; init; }
 
+        /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s）。</summary>
+        public int DrainTimeoutMs { get; init; } = 60000;
+
         /// <summary>
         /// 按盘的模式条目推导策略。
-        /// **无条目 / 非法模式 / 远程形态（entry = null）⇒ 安全模式**；
+        /// **无条目 / 非法模式（entry = null）⇒ 安全模式**；
         /// 安全模式复制 `config` 里的现有阈值，保证"安全模式 = 现状"；
         /// 极速模式使用设计 §3.2 的固定阈值。
         /// </summary>
@@ -224,6 +263,8 @@ namespace FlyDisk.Models
             PreheatRateMBps = 0,
             ReadAround = false,
             ReadAroundBlocks = 0,
+            DrainTimeoutMs = Math.Clamp(config.DrainTimeoutMs <= 0 ? 60000 : config.DrainTimeoutMs,
+                100, 3600000),
         };
 
         private static CachePolicy ForSpeed(DiskModeConfig entry, DiskConfig config)
@@ -251,6 +292,8 @@ namespace FlyDisk.Models
                 PreheatRateMBps = Math.Clamp(config.PreheatRateMBps, 0, 10000),
                 ReadAround = true,
                 ReadAroundBlocks = 32,
+                DrainTimeoutMs = Math.Clamp(config.DrainTimeoutMs <= 0 ? 60000 : config.DrainTimeoutMs,
+                    100, 3600000),
             };
         }
     }

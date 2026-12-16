@@ -48,6 +48,7 @@ namespace FlyDisk.Theming
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            WindowCorners.Apply(this);
             ThemeManager.Apply(this);
         }
 

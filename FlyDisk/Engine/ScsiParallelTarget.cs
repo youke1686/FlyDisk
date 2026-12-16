@@ -54,8 +54,10 @@ namespace FlyDisk.Engine
             public object? Task;
             public OnCommandCompleted? Callback;
             public long EnqueuedTicks;
-            /// <summary>入队那一刻已经入队了几条非读命令（读要等它们全部完成）</summary>
-            public long WritesEnqueuedBefore;
+            /// <summary>W8.2-6 范围栅栏：读依赖的最大重叠写序号（入队时只算一次）</summary>
+            public long WaitForWriteSeq;
+            /// <summary>写命令的序号（单写 worker 严格 FIFO）</summary>
+            public long WriteSeq;
         }
 
         /// <summary>
@@ -99,6 +101,8 @@ namespace FlyDisk.Engine
                 }
             }
 
+            public bool TryDequeueNow(out WorkItem? item) => _queue.TryDequeue(out item);
+
             public void Stop()
             {
                 _stopped = true;
@@ -109,7 +113,8 @@ namespace FlyDisk.Engine
 
         private readonly VirtualSCSITarget _inner;
         private readonly CommandQueue _readQueue = new CommandQueue();
-        private readonly CommandQueue _serialQueue = new CommandQueue();
+        private readonly CommandQueue _writeQueue = new CommandQueue();
+        private readonly CommandQueue _otherQueue = new CommandQueue();
         private readonly List<Thread> _workers = new List<Thread>();
         private readonly int _readWorkers;
 
@@ -120,10 +125,34 @@ namespace FlyDisk.Engine
         private long _queueDepth;
         private long _peakQueueDepth;
 
-        // read-after-write 栅栏
+        // W8.2-6 read-after-write 范围栅栏（在途写序号 → [firstLba,lastLba]）
         private readonly object _writeGate = new object();
-        private long _writesEnqueued;
+        private readonly Dictionary<long, (long First, long Last)> _inFlightWriteRanges = new();
+        private long _writeSeq;
         private long _writesCompleted;
+        private long _workersFaulted;
+        private volatile bool _stopped;
+        private long _pendingFlushes;
+
+        /// <summary>测试注入：命令执行前调用，可抛异常模拟 worker 异常（默认 null）</summary>
+        internal static Action<byte[]>? CommandFaultHook;
+
+        /// <summary>是否已有 worker 异常导致故障态（W8.2-7）</summary>
+        public bool WorkersFaulted => Volatile.Read(ref _workersFaulted) != 0;
+
+        /// <summary>当前存活 worker 数（W8.2-7 停止收尾测试用）</summary>
+        public int AliveWorkerCount
+        {
+            get
+            {
+                int alive = 0;
+                foreach (Thread worker in _workers)
+                {
+                    try { if (worker.IsAlive) alive++; } catch { }
+                }
+                return alive;
+            }
+        }
 
         /// <param name="inner">真正干活的 SCSI 目标（<see cref="VirtualSCSITarget"/> 在 FlyDisk 里就是 LUN 后端）</param>
         /// <param name="readWorkers">读 worker 数（1 = 退化成单 worker，与 P0 同构）</param>
@@ -148,13 +177,21 @@ namespace FlyDisk.Engine
                 worker.Start();
             }
 
-            Thread serial = new Thread(ProcessSerialQueue)
+            Thread write = new Thread(ProcessWriteQueue)
             {
                 IsBackground = true,
-                Name = "FlyDisk.ScsiSerial",
+                Name = "FlyDisk.ScsiWrite",
             };
-            _workers.Add(serial);
-            serial.Start();
+            _workers.Add(write);
+            write.Start();
+
+            Thread other = new Thread(ProcessOtherQueue)
+            {
+                IsBackground = true,
+                Name = "FlyDisk.ScsiOther",
+            };
+            _workers.Add(other);
+            other.Start();
         }
 
         #region 队列与执行
@@ -175,9 +212,76 @@ namespace FlyDisk.Engine
             }
         }
 
+        /// <summary>WRITE(6/10/12/16) 的 CDB 首字节（A-2a：读栅栏只由写推进）</summary>
+        private static bool IsWriteCommand(byte[] commandBytes)
+        {
+            if (commandBytes == null || commandBytes.Length == 0) return false;
+            switch (commandBytes[0])
+            {
+                case 0x0A: // WRITE(6)
+                case 0x2A: // WRITE(10)
+                case 0xAA: // WRITE(12)
+                case 0x8A: // WRITE(16)
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsFlushCommand(byte[] commandBytes)
+            => commandBytes != null && commandBytes.Length > 0 &&
+               (commandBytes[0] == 0x35 || commandBytes[0] == 0x91);
+
+        private static long ReadBe32(byte[] b, int offset)
+            => ((long)b[offset] << 24) | ((long)b[offset + 1] << 16) |
+               ((long)b[offset + 2] << 8) | b[offset + 3];
+
+        private static ulong ReadBe64(byte[] b, int offset)
+            => ((ulong)b[offset] << 56) | ((ulong)b[offset + 1] << 48) |
+               ((ulong)b[offset + 2] << 40) | ((ulong)b[offset + 3] << 32) |
+               ((ulong)b[offset + 4] << 24) | ((ulong)b[offset + 5] << 16) |
+               ((ulong)b[offset + 6] << 8) | b[offset + 7];
+
+        /// <summary>解析 READ/WRITE(6/10/12/16) 的 LBA 区间（单位：逻辑扇区/SCSI 块）</summary>
+        private static bool TryGetCdbRange(byte[] cdb, out long firstLba, out long blocks)
+        {
+            firstLba = 0;
+            blocks = 0;
+            if (cdb == null || cdb.Length < 6) return false;
+            switch (cdb[0])
+            {
+                case 0x08: // READ(6)
+                case 0x0A: // WRITE(6)
+                    firstLba = ((long)(cdb[1] & 0x1F) << 16) | ((long)cdb[2] << 8) | cdb[3];
+                    blocks = cdb[4] == 0 ? 256 : cdb[4];
+                    return true;
+                case 0x28: // READ(10)
+                case 0x2A: // WRITE(10)
+                    if (cdb.Length < 10) return false;
+                    firstLba = ReadBe32(cdb, 2);
+                    blocks = ((long)cdb[7] << 8) | cdb[8];
+                    return true;
+                case 0xA8: // READ(12)
+                case 0xAA: // WRITE(12)
+                    if (cdb.Length < 12) return false;
+                    firstLba = ReadBe32(cdb, 2);
+                    blocks = ReadBe32(cdb, 6);
+                    return true;
+                case 0x88: // READ(16)
+                case 0x8A: // WRITE(16)
+                    if (cdb.Length < 16) return false;
+                    firstLba = (long)ReadBe64(cdb, 2);
+                    blocks = ReadBe32(cdb, 10);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>
         /// 入队（由接收线程调用——**单线程**，所以这里的顺序就是 CmdSN 顺序）。
-        /// 读与"其余"分流；读要记住自己前面排了几条非读命令，执行前等它们完成。
+        /// W8.2-6：读 N worker / 写 1 worker 严格 FIFO / 其余 1 worker；FLUSH 不进队列；
+        /// 写按 [firstLba,lastLba] 登记范围栅栏，读在入队时只算一次重叠写依赖。
         /// </summary>
         public void QueueCommand(byte[] commandBytes, LUNStructure lun, byte[] data, object task,
             OnCommandCompleted OnCommandCompleted)
@@ -197,17 +301,50 @@ namespace FlyDisk.Engine
 
             if (IsReadCommand(commandBytes))
             {
-                item.WritesEnqueuedBefore = Volatile.Read(ref _writesEnqueued);
+                long dependency = 0;
+                if (TryGetCdbRange(commandBytes, out long rFirst, out long rBlocks) && rBlocks > 0)
+                {
+                    long rLast = rFirst + rBlocks - 1;
+                    lock (_writeGate)
+                    {
+                        foreach (KeyValuePair<long, (long First, long Last)> kv in _inFlightWriteRanges)
+                        {
+                            if (kv.Value.First <= rLast && kv.Value.Last >= rFirst && kv.Key > dependency)
+                                dependency = kv.Key;
+                        }
+                    }
+                }
+                item.WaitForWriteSeq = dependency;
                 _readQueue.Enqueue(item);
+            }
+            else if (IsWriteCommand(commandBytes))
+            {
+                long seq;
+                lock (_writeGate)
+                {
+                    seq = ++_writeSeq;
+                    if (TryGetCdbRange(commandBytes, out long wFirst, out long wBlocks) && wBlocks > 0)
+                        _inFlightWriteRanges[seq] = (wFirst, wFirst + wBlocks - 1);
+                }
+                item.WriteSeq = seq;
+                _writeQueue.Enqueue(item);
+            }
+            else if (IsFlushCommand(commandBytes))
+            {
+                // FLUSH 不进队列：记录写序号栅栏，等待此前写命令完成后直接执行
+                long fence;
+                lock (_writeGate) fence = _writeSeq;
+                item.WaitForWriteSeq = fence;
+                Interlocked.Increment(ref _pendingFlushes);
+                _ = Task.Run(() => ExecuteFlushAfterFence(item));
             }
             else
             {
-                Interlocked.Increment(ref _writesEnqueued);
-                _serialQueue.Enqueue(item);
+                _otherQueue.Enqueue(item);
             }
         }
 
-        /// <summary>读 worker：等它前面的非读命令全部完成，再执行</summary>
+        /// <summary>读 worker：重叠写依赖未完成时短暂等待后把命令退回队尾（不占住 worker 死等）</summary>
         private void ProcessReadQueue(int index)
         {
             while (true)
@@ -215,68 +352,204 @@ namespace FlyDisk.Engine
                 WorkItem? item;
                 if (!_readQueue.TryDequeue(out item) || item == null) return;
 
-                WaitForWritesBefore(item.WritesEnqueuedBefore);
-                ExecuteOne(item);
+                if (_stopped || WorkersFaulted)
+                {
+                    CompleteQueuedWithError(item);
+                    return;
+                }
+
+                if (item.WaitForWriteSeq > 0 && !IsWriteDone(item.WaitForWriteSeq))
+                {
+                    lock (_writeGate)
+                    {
+                        if (!_stopped && !WorkersFaulted &&
+                            Volatile.Read(ref _writesCompleted) < item.WaitForWriteSeq)
+                            Monitor.Wait(_writeGate, 1);
+                    }
+                    if (_stopped || WorkersFaulted)
+                    {
+                        CompleteQueuedWithError(item);
+                        return;
+                    }
+                    _readQueue.Enqueue(item);
+                    continue;
+                }
+                if (!ExecuteOne(item)) return;
             }
         }
 
-        /// <summary>串行 worker：写、FLUSH、以及其它一切非读命令，严格 FIFO</summary>
-        private void ProcessSerialQueue()
+        private bool IsWriteDone(long writeSeq) => Volatile.Read(ref _writesCompleted) >= writeSeq;
+
+        /// <summary>写 worker：严格 FIFO；完成后注销范围并推进已完成序号</summary>
+        private void ProcessWriteQueue()
         {
             while (true)
             {
                 WorkItem? item;
-                if (!_serialQueue.TryDequeue(out item) || item == null) return;
+                if (!_writeQueue.TryDequeue(out item) || item == null) return;
 
-                ExecuteOne(item);
+                if (_stopped || WorkersFaulted)
+                {
+                    CompleteQueuedWithError(item);
+                    return;
+                }
+                if (!ExecuteOne(item)) return;
 
                 lock (_writeGate)
                 {
-                    _writesCompleted++;
+                    _inFlightWriteRanges.Remove(item.WriteSeq);
+                    if (item.WriteSeq > _writesCompleted) _writesCompleted = item.WriteSeq;
                     Monitor.PulseAll(_writeGate);
                 }
             }
         }
 
-        /// <summary>取一条、执行一条、回调一条（与库的 <c>ProcessCommandQueue</c> 同构）</summary>
-        private void ExecuteOne(WorkItem item)
+        /// <summary>其余命令 worker（全部不耗时；FLUSH 不走这里）</summary>
+        private void ProcessOtherQueue()
+        {
+            while (true)
+            {
+                WorkItem? item;
+                if (!_otherQueue.TryDequeue(out item) || item == null) return;
+
+                if (_stopped || WorkersFaulted)
+                {
+                    CompleteQueuedWithError(item);
+                    return;
+                }
+                if (!ExecuteOne(item)) return;
+            }
+        }
+
+        private void ExecuteFlushAfterFence(WorkItem item)
+        {
+            try
+            {
+                if (_stopped || WorkersFaulted)
+                {
+                    CompleteQueuedWithError(item);
+                    return;
+                }
+                if (item.WaitForWriteSeq > 0 && !WaitForWritesBefore(item.WaitForWriteSeq, 30000))
+                {
+                    LogService.DebugFile("[W8.2-7] FLUSH 等待先前写完成失败（超时/故障/停止），错误完成");
+                    CompleteQueuedWithError(item);
+                    return;
+                }
+                if (!ExecuteOne(item)) return;
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"[W8.2-7] FLUSH 执行异常（已隔离）：{ex.Message}");
+                CompleteQueuedWithError(item);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _pendingFlushes);
+            }
+        }
+
+        /// <summary>取一条、执行一条、回调一条；任何异常都在 worker 内隔离并置故障态（W8.2-7）</summary>
+        private bool ExecuteOne(WorkItem item)
         {
             Interlocked.Decrement(ref _queueDepth);
             long begin = Stopwatch.GetTimestamp();
             Interlocked.Add(ref _queueWaitTicks, begin - item.EnqueuedTicks);
 
+            if (_stopped || WorkersFaulted)
+            {
+                Interlocked.Increment(ref _commands);
+                InvokeCallbackSafely(item, SCSIStatusCodeName.CheckCondition, Array.Empty<byte>());
+                return false;
+            }
+
             byte[] response;
             SCSIStatusCodeName status;
             try
             {
+                CommandFaultHook?.Invoke(item.CommandBytes);
                 status = _inner.ExecuteCommand(item.CommandBytes, item.Lun, item.Data, out response);
             }
             catch (Exception ex)
             {
-                // 与库的行为一致：这条线程上的异常会带走进程（上层只兜底 IOException /
-                // ArgumentOutOfRangeException）。这里只补一条现场，然后原样抛出。
-                LogService.DebugFile($"[W8.1] SCSI 命令执行异常（{ex.GetType().Name}）：{ex.Message}");
-                throw;
+                LogService.DebugFile($"[W8.2-7] SCSI 命令执行异常（{ex.GetType().Name}）：{ex.Message}");
+                HandleWorkerFault(ex, item);
+                return false;
             }
 
             Interlocked.Add(ref _execTicks, Stopwatch.GetTimestamp() - begin);
             Interlocked.Increment(ref _commands);
-            item.Callback?.Invoke(status, response, item.Task!);
+            InvokeCallbackSafely(item, status, response);
+            return true;
         }
 
-        /// <summary>
-        /// 等到"本读入队之前排进去的非读命令"全部执行完。
-        /// 没有这条，读就可能越过它前面那条写，从缓存里拿到写之前的旧值（read-after-write 冒险）。
-        /// </summary>
-        private void WaitForWritesBefore(long writesEnqueuedBefore)
+        private void InvokeCallbackSafely(WorkItem item, SCSIStatusCodeName status, byte[] response)
         {
-            if (writesEnqueuedBefore <= 0) return;
+            try { item.Callback?.Invoke(status, response, item.Task!); }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"[W8.2-7] SCSI 回调异常（已隔离）：{ex.GetType().Name}：{ex.Message}");
+            }
+        }
+
+        private void HandleWorkerFault(Exception ex, WorkItem failedItem)
+        {
+            bool first = Interlocked.Exchange(ref _workersFaulted, 1) == 0;
+            if (first)
+            {
+                LogService.DebugFile(
+                    $"[W8.2-7] SCSI worker 异常已隔离：{ex.GetType().Name}：{ex.Message}；置故障态并错误完成待执行命令");
+            }
+            else
+            {
+                LogService.DebugFile($"[W8.2-7] SCSI worker 再次异常（已故障态）：{ex.GetType().Name}：{ex.Message}");
+            }
+
+            Interlocked.Increment(ref _commands);
+            InvokeCallbackSafely(failedItem, SCSIStatusCodeName.CheckCondition, Array.Empty<byte>());
+            FailAllPendingCommands();
+            ReleaseWaitingReads();
+        }
+
+        private void CompleteQueuedWithError(WorkItem item)
+        {
+            Interlocked.Decrement(ref _queueDepth);
+            Interlocked.Increment(ref _commands);
+            InvokeCallbackSafely(item, SCSIStatusCodeName.CheckCondition, Array.Empty<byte>());
+        }
+
+        private void FailAllPendingCommands()
+        {
+            FailPendingQueue(_readQueue);
+            FailPendingQueue(_writeQueue);
+            FailPendingQueue(_otherQueue);
             lock (_writeGate)
             {
-                while (Volatile.Read(ref _writesCompleted) < writesEnqueuedBefore)
+                _inFlightWriteRanges.Clear();
+                Monitor.PulseAll(_writeGate);
+            }
+        }
+
+        private void FailPendingQueue(CommandQueue queue)
+        {
+            while (queue.TryDequeueNow(out WorkItem? pending) && pending != null)
+                CompleteQueuedWithError(pending);
+        }
+
+        /// <summary>等到指定写序号完成（FLUSH 栅栏用）；超时/停止/故障返回 false 可退出</summary>
+        private bool WaitForWritesBefore(long writeSeq, int timeoutMs = 30000)
+        {
+            if (writeSeq <= 0) return true;
+            var sw = Stopwatch.StartNew();
+            lock (_writeGate)
+            {
+                while (Volatile.Read(ref _writesCompleted) < writeSeq)
                 {
-                    Monitor.Wait(_writeGate, 1000);
+                    if (_stopped || WorkersFaulted) return false;
+                    if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+                    Monitor.Wait(_writeGate, 50);
                 }
+                return true;
             }
         }
 
@@ -285,17 +558,41 @@ namespace FlyDisk.Engine
         {
             lock (_writeGate)
             {
-                _writesCompleted = Volatile.Read(ref _writesEnqueued);
+                _writesCompleted = Volatile.Read(ref _writeSeq);
+                _inFlightWriteRanges.Clear();
                 Monitor.PulseAll(_writeGate);
             }
         }
 
-        /// <summary>停掉两条队列（**测试与受控收尾用**；正常停止流程不要调，见类注释）</summary>
+        /// <summary>
+        /// 停掉全部队列并 Join worker（W8.2-7：停止收尾/测试用；正常停止由 TargetService.StopCore 调用）。
+        /// </summary>
         public void Stop()
         {
-            ReleaseWaitingReads();
+            _stopped = true;
             _readQueue.Stop();
-            _serialQueue.Stop();
+            _writeQueue.Stop();
+            _otherQueue.Stop();
+            ReleaseWaitingReads();
+            FailAllPendingCommands();
+
+            // 等 FLUSH 的线程池任务退出（最多 2 秒）
+            var sw = Stopwatch.StartNew();
+            while (Volatile.Read(ref _pendingFlushes) > 0 && sw.ElapsedMilliseconds < 2000)
+                Thread.Sleep(5);
+
+            foreach (Thread worker in _workers)
+            {
+                try
+                {
+                    if (!worker.Join(2000))
+                        LogService.DebugFile($"[W8.2-7] SCSI worker 未在 2 秒内退出：{worker.Name}");
+                }
+                catch (Exception ex)
+                {
+                    LogService.DebugFile($"[W8.2-7] Join SCSI worker {worker.Name} 失败：{ex.Message}");
+                }
+            }
         }
 
         /// <summary>同步执行一条命令（接口要求；服务器自己不调这条，测试用）</summary>

@@ -2,6 +2,8 @@
 
 > **一句话**：先用一个「不写产品代码」的 POC 回答“多会话能不能突破单会话天花板”。
 > **答不上来，或答案是“不能”，就不重构。** 这条路的收益目前不确定，风险却是现成的（partmgr 59）。
+> **2026-12-14 优先级调整**：先做 **W8.2 数据安全收口**（`docs/数据安全收口_施工清单_20261214.md`），本计划顺延；
+> 理由：多会话会把写回/日志/停止链上的已知缺陷成倍放大（清单 §0.3）。
 
 ---
 
@@ -12,7 +14,7 @@
 | 仓库 / 分支 | `D:\机械增压\FlyDisk`，工作分支 `feature/dual-mode`；`main` 是发布基线（已含 0.2.0-beta） |
 | 规则 | 仓库根 `AGENTS.md`。**最高优先：先给书面计划、等用户确认后才动手**；一个逻辑改动一个提交；两个仓库（origin/hdd）推同一提交 |
 | 构建 | `dotnet build "D:\机械增压\FlyDisk\FlyDisk\FlyDisk.csproj" -c Debug -o "D:\机械增压\_build\UI" --nologo` |
-| 测试 | 先建 `\_测试\UI\UI.Tests.csproj` 到 `_build\UITests`，再跑 `FlyDisk.UI.Tests.exe`；当前 **225/225** |
+| 测试 | 先建 `\_测试\UI\UI.Tests.csproj` 到 `_build\UITests`，再跑 `FlyDisk.UI.Tests.exe`；当前 **272/273**（唯一环境用例除外，以最新 RESULT 为准） |
 | 基准 | `w81_bench.ps1 -Drive F -SizeMB 16 -Qd 64 -WarmSeconds 3 -BlockKb 4 -ReuseFile`（**预热不能设 0**，见 AGENTS §4.2） |
 | 日志 | `%ProgramData%\FlyDisk\debug-security.log`（8 MB 滚动，跨天，按时间戳读时注意日期） |
 
@@ -172,8 +174,8 @@
 
 | 内容 | 位置 |
 |---|---|
-| W8.1 性能结论与踩坑 | `AGENTS.md` §2.8、`docs/W8.1_并行target_POC_施工计划.md` |
-| 停止安全门（会被多会话影响） | `AGENTS.md` §2.1、`docs/W8.0_停止安全门_施工计划.md` |
+| W8.1 性能结论与踩坑 | `AGENTS.md` §2.8；W8.1 原计划已归档到 `归档/docs_20261214/`，A-2 的新设计见 `docs/数据安全收口_施工清单_20261214.md` §3.4 |
+| 停止安全门（会被多会话影响） | `AGENTS.md` §2.1、`docs/W8.0_停止安全门_真机验收记录.md`（施工计划已归档） |
 | partmgr 59 历史 | `docs/iSCSI克隆盘被判冗余路径_排障记录.md` |
 | 端口/IQN 分配 | `FlyDisk/Form1.cs` 的 `BuildSessionConfig` |
 | target 组装与停止 | `FlyDisk/Engine/TargetService.cs` |

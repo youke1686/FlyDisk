@@ -380,8 +380,13 @@ namespace FlyDisk.Engine
                     if (source.WasOnline && !source.AllowOnlineLedger)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedOnline"));
 
+                    // W8.2-3：已有账本必须有界面预检的可信确认（计数器匹配 / 校验通过）或显式风险接受，
+                    // 否则按 fail-closed 拒绝装载（不再因为“盘脱机 + 内建盘”就自动信任）。
+                    if (!source.LedgerTrustEstablished && !source.AllowOnlineLedger)
+                        throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedUnproven"));
+
                     // 身份戳必须对得上：每次开机都换戳 ⇒ 对不上就是"上次没正常关服"
-                    if (!TryLoadIndex(previousId))
+                    if (!TryLoadIndex(previousId, storedSlots))
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
 
                     // **容量缩放**：缩容时把文件截到"覆盖最大已登记槽"的 Slab 边界（回收物理空间）；
@@ -547,7 +552,7 @@ namespace FlyDisk.Engine
         /// <summary>
         /// 按配置算出的**标称**槽数（只做 MIN/MAX 与整 Slab 规整，**不做可用空间夹取**）。
         /// 与 <see cref="ComputeSlotCountFor"/>（夹取后的实际值）配合，供 UI 判断"本次是否发生了夹取"。
-        /// 没有运行期几何（远程 / 未解析）时返回 0。
+        /// 没有运行期几何（未解析）时返回 0。
         /// </summary>
         public static int ConfiguredSlotCountFor(DiskConfig config)
         {
@@ -1823,7 +1828,11 @@ namespace FlyDisk.Engine
         /// 加载索引。**任何不自洽一律返回 false**（调用方会重建空缓存）——缓存可以丢，但绝不能
         /// 拿着半截索引去服务读请求。
         /// </summary>
-        private bool TryLoadIndex(long containerId)
+        /// <summary>W8.2-10（C-5）：装载时有效槽数上限取配置槽数与容器头槽数的较小值。</summary>
+        internal static int EffectiveSlotCountForLoad(int configSlotCount, int containerSlotCount)
+            => containerSlotCount > 0 ? Math.Min(configSlotCount, containerSlotCount) : configSlotCount;
+
+        private bool TryLoadIndex(long containerId, int containerSlotCount = 0)
         {
             string indexPath = Path.Combine(_dir, IndexFileName);
             if (!File.Exists(indexPath)) return false;
@@ -1856,6 +1865,9 @@ namespace FlyDisk.Engine
                 // 每个槽（下标）只能出现一次，且必须与环上的块号对得上。
                 // 最危险的形态是"块索引指向的槽不在环上"——那个槽会被当成空闲复用，旧条目就会读到别人的数据。
                 bool[] ringed = new bool[_slotCount];
+                // W8.2-10（C-5）：容器头记的槽数若比本次配置小，装载时按更小的那个再夹一次，
+                // 防止校验丢弃的越界正文条目在容量调大后被重新载入（首次读会越界）。
+                int effectiveSlotCount = EffectiveSlotCountForLoad(_slotCount, containerSlotCount);
                 int registered = 0;
                 int dropped = 0;   // 超出本次容量的旧槽条目（缩容时丢弃）
 
@@ -1863,7 +1875,8 @@ namespace FlyDisk.Engine
                 {
                     using (var br = new BinaryReader(body, Encoding.UTF8, leaveOpen: true))
                     {
-                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, ringed, ref registered, ref dropped))
+                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, effectiveSlotCount,
+                                ringed, ref registered, ref dropped))
                             return false;
 
                         // ghost：超出新上限的部分丢弃，**保留较新的那批**（跳过最老的，与 FIFO 语义一致）；
@@ -1918,6 +1931,7 @@ namespace FlyDisk.Engine
 
         /// <summary>读一个 FIFO 环：按 (槽号, 全局块号, 标志位) 逐条重建块索引；空洞（块号 &lt; 0）压缩掉</summary>
         private bool ReadRing(BinaryReader br, int[] ring, ref int head, ref int count, int entryCount,
+            int effectiveSlotCount,
             bool[] ringed, ref int registered, ref int dropped)
         {
             int read = 0;
@@ -1931,7 +1945,7 @@ namespace FlyDisk.Engine
                 if (blockIndex < 0) continue;               // 空洞：不入环，槽位保持空闲
 
                 // **容量缩放**：旧账本里超出本次容量的槽一律丢弃（其余原槽位不动，相对顺序不变）
-                if (slot >= _slotCount) { dropped++; continue; }
+                if (slot >= effectiveSlotCount) { dropped++; continue; }
 
                 if (ringed[slot]) return false;             // 同一个槽不能同时出现在两个环上
                 ringed[slot] = true;

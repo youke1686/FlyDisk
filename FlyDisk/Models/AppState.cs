@@ -32,6 +32,12 @@ namespace FlyDisk.Models
         /// <summary>逻辑扇区大小快照（0 = 尚未记录）</summary>
         public int BytesPerSector { get; set; }
 
+        /// <summary>
+        /// 上次登记该盘的 L2 缓存卷（如 "D:"）。条目被删除后仍能用于定位残留的
+        /// <c>wb.journal</c>（W8.2-1 日志定位器，见 <c>JournalLocator</c>）。
+        /// </summary>
+        public string CacheVolume { get; set; } = string.Empty;
+
         public L2DiskSnapshot Clone() => (L2DiskSnapshot)MemberwiseClone();
     }
 
@@ -53,22 +59,24 @@ namespace FlyDisk.Models
         /// </summary>
         public bool RiskBypassAccepted { get; set; }
 
+        /// <summary>W8.2-3：最近一次 L2 风险接受审计（仅追加记录最新一条，写入 state.json）。</summary>
+        public string LastL2RiskAcceptanceIdentity { get; set; } = string.Empty;
+        /// <summary>最近一次 L2 风险接受时间（UTC ISO 8601）。</summary>
+        public string LastL2RiskAcceptanceUtc { get; set; } = string.Empty;
+        /// <summary>最近一次 L2 风险接受的原因/风险事实文本。</summary>
+        public string LastL2RiskAcceptanceReason { get; set; } = string.Empty;
+
+        /// <summary>W8.2-6：最近一次停止时被放弃的已确认写（双写冻结 / drain 超时强制停止）。</summary>
+        public int LastDroppedBlocks { get; set; }
+        public long LastDroppedBytes { get; set; }
+        public string LastDroppedUtc { get; set; } = string.Empty;
+        public string LastDroppedReason { get; set; } = string.Empty;
+
         /// <summary>上次选择的那块物理盘的**身份串**（只用于选盘框预选）</summary>
         public string PhysicalDiskIdentity { get; set; } = string.Empty;
 
         /// <summary>上次「启动加速」里选中的**全部**盘身份串（只用于预选）</summary>
         public List<string> LastAcceleratedDiskIdentities { get; set; } = new();
-
-        // ===== 旧版单盘 L2 配置（不再受支持，仅远程形态兜底）=====
-
-        /// <summary>【旧版】是否启用 SSD 二级缓存（仅远程形态兜底）</summary>
-        public bool EnableSsdCache { get; set; }
-
-        /// <summary>【旧版】L2 缓存目录（仅远程形态兜底）</summary>
-        public string SsdCachePath { get; set; } = string.Empty;
-
-        /// <summary>【旧版】L2 容器容量上限（仅远程形态兜底）</summary>
-        public long SsdCacheMaxBytes { get; set; } = L2DiskConfig.DefaultMaxBytes;
 
         // ===== 每盘派生快照 =====
 

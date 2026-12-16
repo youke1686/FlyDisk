@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>写入与三档模式 · FlyDisk</title>
+<style>
+    /* 与「原理演示.html」同一套配色；本页讲写路径，不重复读缓存动画。 */
+    :root {
+        --ink: #172033;
+        --ink3: #5A6E88;
+        --navy: #4A5F82;
+        --line: #ADD6E8;
+        --line-soft: #CDE3F0;
+        --cyan: #1478FF;
+        --gold: #FF9F1C;
+        --green: #1F8A6E;
+        --red: #B94B4B;
+        --card: rgba(255, 255, 255, .88);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+        min-height: 100vh;
+        padding: 48px 20px 64px;
+        color: var(--ink);
+        font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+        background:
+            radial-gradient(circle at 12% 12%, rgba(56, 214, 255, .16), transparent 32%),
+            radial-gradient(circle at 88% 26%, rgba(255, 159, 28, .12), transparent 30%),
+            linear-gradient(135deg, #EDF4FA 0%, #E4EFF8 55%, #DCE9F4 100%);
+    }
+    main { width: min(1100px, 100%); margin: 0 auto; }
+    header { margin-bottom: 28px; }
+    .kicker { color: var(--navy); font-weight: 700; letter-spacing: .3em; font-size: 14px; }
+    h1 { margin: 10px 0 8px; font-size: clamp(30px, 5vw, 52px); line-height: 1.15; }
+    .lead { margin: 0; color: var(--ink3); font-size: 17px; line-height: 1.7; }
+    .lead a { color: var(--cyan); text-decoration: none; }
+    .lead a:hover { text-decoration: underline; }
+
+    .mode-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin: 24px 0 16px;
+    }
+    .mode-tab {
+        appearance: none;
+        border: 2px solid var(--line);
+        background: rgba(255, 255, 255, .72);
+        color: var(--navy);
+        border-radius: 999px;
+        padding: 10px 22px;
+        font: inherit;
+        font-weight: 700;
+        font-size: 15px;
+        cursor: pointer;
+        transition: transform .15s, background .2s, border-color .2s, color .2s, box-shadow .2s;
+    }
+    .mode-tab:hover { transform: translateY(-1px); background: #fff; }
+    .mode-tab.active {
+        color: #fff;
+        background: var(--cyan);
+        border-color: var(--cyan);
+        box-shadow: 0 10px 24px rgba(20, 120, 255, .24);
+    }
+
+    .flow {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1.45fr) 52px minmax(0, 1fr);
+        align-items: center;
+        gap: 14px;
+        min-height: 300px;
+        padding: 28px 22px;
+        border-radius: 24px;
+        border: 2px solid var(--line-soft);
+        background: var(--card);
+        box-shadow: 0 18px 42px rgba(23, 32, 51, .10);
+        overflow: hidden;
+    }
+    .node {
+        position: relative;
+        border-radius: 18px;
+        border: 2px solid var(--line-soft);
+        background: rgba(255, 255, 255, .88);
+        padding: 18px 14px;
+        text-align: center;
+        min-height: 128px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: border-color .25s, box-shadow .25s, transform .25s;
+    }
+    .node h3 { margin: 0; font-size: 16px; }
+    .node p { margin: 0; color: var(--ink3); font-size: 13px; }
+    .node .icon { font-size: 30px; line-height: 1; }
+    .node.cache { border-color: var(--line); background: linear-gradient(180deg, #fff 0%, #F2F9FF 100%); }
+    .cache-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-top: 8px; }
+    .box {
+        border-radius: 10px;
+        border: 1px solid var(--line-soft);
+        background: rgba(248, 252, 255, .9);
+        padding: 8px 6px;
+        font-size: 12px;
+        color: var(--ink3);
+        transition: background .2s, border-color .2s, transform .2s;
+    }
+    .box strong { display: block; color: var(--ink); font-size: 12px; }
+    .box em { display: block; margin-top: 3px; font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink3); }
+    .box.on { border-color: rgba(20, 120, 255, .55); background: rgba(56, 214, 255, .16); }
+    .box.journal.on { border-color: rgba(255, 159, 28, .7); background: rgba(255, 159, 28, .14); }
+    .box.dim { opacity: .45; }
+    .box.flash { animation: boxflash .55s ease-out 1; }
+    @keyframes boxflash {
+        0% { transform: scale(1); }
+        40% { transform: scale(1.06); box-shadow: 0 0 0 6px rgba(20, 120, 255, .16); }
+        100% { transform: scale(1); }
+    }
+    .arrow {
+        text-align: center;
+        color: var(--navy);
+        opacity: .55;
+        font-size: 30px;
+        font-weight: 700;
+        user-select: none;
+    }
+    .ack {
+        position: absolute;
+        left: 50%;
+        bottom: 10px;
+        transform: translateX(-50%) scale(.7);
+        opacity: 0;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(31, 138, 110, .16);
+        color: var(--green);
+        border: 1px solid rgba(31, 138, 110, .42);
+        font-size: 12px;
+        font-weight: 700;
+        white-space: nowrap;
+        transition: opacity .2s, transform .2s;
+    }
+    .ack.show { opacity: 1; transform: translateX(-50%) scale(1); }
+    .packet {
+        position: absolute;
+        left: 0;
+        top: 0;
+        z-index: 3;
+        padding: 7px 13px;
+        border-radius: 999px;
+        background: #fff;
+        border: 2px solid var(--gold);
+        color: #8A5200;
+        font-size: 13px;
+        font-weight: 700;
+        white-space: nowrap;
+        box-shadow: 0 6px 18px rgba(23, 32, 51, .18);
+        opacity: 0;
+        transform: translate(-50%, -50%);
+        transition: left .55s cubic-bezier(.42, 0, .58, 1), top .55s cubic-bezier(.42, 0, .58, 1), opacity .2s;
+        pointer-events: none;
+    }
+    .packet.show { opacity: 1; }
+    .node.flash { border-color: var(--cyan); box-shadow: 0 0 0 6px rgba(20, 120, 255, .12); }
+
+    .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px;
+        margin: 18px 0 10px;
+    }
+    #runBtn {
+        appearance: none;
+        border: none;
+        border-radius: 999px;
+        padding: 12px 26px;
+        font: inherit;
+        font-weight: 700;
+        font-size: 15px;
+        color: #fff;
+        background: var(--cyan);
+        cursor: pointer;
+        box-shadow: 0 10px 22px rgba(20, 120, 255, .25);
+        transition: transform .15s, opacity .2s, background .2s;
+    }
+    #runBtn:hover:not(:disabled) { transform: translateY(-1px); }
+    #runBtn:disabled { opacity: .55; cursor: wait; }
+    #stageText { color: var(--ink3); font-size: 14px; line-height: 1.6; }
+
+    .mode-desc {
+        margin: 0 0 16px;
+        padding: 16px 18px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, .78);
+        border: 1px solid var(--line-soft);
+        color: var(--ink);
+        font-size: 15px;
+        line-height: 1.75;
+    }
+    .mode-desc strong { color: var(--cyan); }
+
+    .cols {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+        gap: 18px;
+        margin-top: 18px;
+    }
+    .panel {
+        border-radius: 18px;
+        border: 1px solid var(--line-soft);
+        background: rgba(255, 255, 255, .76);
+        padding: 18px 20px;
+    }
+    .panel h2 { margin: 0 0 12px; font-size: 17px; }
+    .steps { margin: 0; padding-left: 22px; color: var(--ink3); font-size: 14px; line-height: 1.9; }
+    .steps li { transition: color .2s; }
+    .steps li.active { color: var(--cyan); font-weight: 700; }
+    .steps li.done { color: var(--ink); }
+    .steps li.done::marker { color: var(--green); }
+    .facts { display: grid; gap: 10px; }
+    .fact {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        background: rgba(237, 244, 250, .75);
+        font-size: 13px;
+    }
+    .fact span { color: var(--ink3); }
+    .fact strong { text-align: right; font-weight: 700; }
+    .fact.warn strong { color: var(--red); }
+    .result {
+        margin-top: 14px;
+        padding: 12px 16px;
+        border-radius: 12px;
+        background: rgba(56, 214, 255, .10);
+        border: 1px solid rgba(20, 120, 255, .22);
+        color: var(--navy);
+        font-size: 14px;
+        line-height: 1.65;
+        min-height: 44px;
+    }
+    .note {
+        margin-top: 18px;
+        color: var(--ink3);
+        font-size: 13px;
+        line-height: 1.8;
+    }
+    .note code { background: rgba(255, 255, 255, .7); border-radius: 5px; padding: 1px 5px; color: var(--ink); }
+    .table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 12px;
+        font-size: 13px;
+        background: rgba(255, 255, 255, .68);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+    .table th, .table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line-soft); }
+    .table th { color: var(--navy); font-weight: 700; background: rgba(237, 244, 250, .9); }
+    .table tr:last-child td { border-bottom: none; }
+    footer {
+        margin-top: 34px;
+        color: var(--ink3);
+        font-size: 13px;
+        line-height: 1.8;
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+    @media (max-width: 820px) {
+        .flow { grid-template-columns: 1fr; min-height: 0; }
+        .arrow { transform: rotate(90deg); font-size: 24px; }
+        .cols { grid-template-columns: 1fr; }
+        .node { min-height: 110px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .packet, .mode-tab, #runBtn, .box { transition: none; }
+    }
+</style>
+</head>
+<body>
+<main>
+    <header>
+        <div class="kicker">原理 · 写入</div>
+        <h1>写入为什么也能变快</h1>
+        <p class="lead">
+            读缓存靠“留着不重读”；写入则靠“先收下，稍后再合并落盘”。选一个模式，点一下按钮，看 FlyDisk 什么时候对系统说“写成功了”。
+            <a href="原理演示.html">← 读缓存演示</a> · <a href="README.md">回 README</a> · <a href="docs/教程_5分钟上手.md">5 分钟上手</a>
+        </p>
+    </header>
+
+    <div class="mode-tabs" role="tablist" aria-label="写入模式">
+        <button class="mode-tab active" type="button" data-mode="safe">安全模式</button>
+        <button class="mode-tab" type="button" data-mode="speed">极速模式</button>
+        <button class="mode-tab" type="button" data-mode="protected">极速 · 断电保护</button>
+    </div>
+
+    <p class="mode-desc" id="modeDesc"></p>
+
+    <div class="flow" id="flow">
+        <article class="node" id="appNode">
+            <div class="icon">🎮</div>
+            <h3>游戏 / 软件</h3>
+            <p>发出一次写入</p>
+            <div class="ack" id="ack">✓ 写成功</div>
+        </article>
+        <div class="arrow" aria-hidden="true">→</div>
+        <article class="node cache" id="cacheNode">
+            <h3>FlyDisk 缓存层</h3>
+            <p>决定什么时候确认、什么时候落盘</p>
+            <div class="cache-grid">
+                <div class="box" id="bufferBox"><strong>RAM 写回缓冲</strong><em id="bufferVal">0 块</em></div>
+                <div class="box journal" id="journalBox"><strong>wb.journal（L2）</strong><em id="journalVal">关闭</em></div>
+            </div>
+        </article>
+        <div class="arrow" aria-hidden="true">→</div>
+        <article class="node disk" id="diskNode">
+            <div class="icon">💽</div>
+            <h3>原来的机械硬盘</h3>
+            <p>源盘落盘</p>
+        </article>
+        <div class="packet" id="packet">4K 写</div>
+    </div>
+
+    <div class="controls">
+        <button id="runBtn" type="button">模拟一次写入</button>
+        <span id="stageText" aria-live="polite">点击按钮开始。</span>
+    </div>
+
+    <div class="cols">
+        <section class="panel">
+            <h2>这次写入发生了什么</h2>
+            <ol class="steps" id="steps"></ol>
+            <div class="result" id="result">动画会依次点亮上面的步骤。</div>
+        </section>
+        <section class="panel">
+            <h2>这几件事决定体验</h2>
+            <div class="facts">
+                <div class="fact"><span>什么时候向系统确认</span><strong id="factAck">—</strong></div>
+                <div class="fact warn"><span>断电 / 蓝屏 / 强杀</span><strong id="factRisk">—</strong></div>
+                <div class="fact"><span>要不要 L2</span><strong id="factL2">—</strong></div>
+                <div class="fact"><span>写回窗口</span><strong id="factWindow">—</strong></div>
+            </div>
+            <table class="table">
+                <thead>
+                    <tr><th>模式</th><th>适合</th><th>代价</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>安全</td><td>重要资料、日常</td><td>写多少慢多少</td></tr>
+                    <tr><td>极速</td><td>游戏、缓存、可重下</td><td>窗口内写可能丢</td></tr>
+                    <tr><td>极速·保护</td><td>想快又怕断电</td><td>需 L2，写日志有成本</td></tr>
+                </tbody>
+            </table>
+        </section>
+    </div>
+
+    <p class="note">
+        说明：本页是简化示意，动画里的“2 秒窗口”在演示中缩短了。<strong>安全</strong>档的写直接到源盘；<strong>极速</strong>档把写先放进内存缓冲、默认 2 秒后按 LBA 合并落盘，<strong>极速·断电保护</strong>档则在确认前把写追加到 L2 的
+        <code>wb.journal</code> 并 fsync，下次启动时非空日志一律走强警告三选（重放 / 忽略 / 先终止）。写日志目前是每条记录一次 fsync，4K 小块写的极限性能受它限制，<strong>组提交（W8.3）仍在开发中</strong>。
+    </p>
+    <p class="note">
+        想动手试？先读 <a href="docs/教程_5分钟上手.md">5 分钟上手教程</a>；要选模式，记住：<strong>最稳选安全，最快选极速，既要快又怕丢写先配 L2 再选极速·断电保护</strong>。
+    </p>
+
+    <footer>
+        FlyDisk · 机械硬盘块级缓存加速器 · <a href="原理演示.html">读缓存原理演示</a> · <a href="README.md">README</a> · <a href="docs/README.md">文档索引</a>
+    </footer>
+</main>
+
+<script>
+(function () {
+    'use strict';
+
+    var modes = {
+        safe: {
+            title: '安全模式',
+            desc: '<strong>安全模式</strong>：写透传。数据先写到机械盘，源盘确认后才告诉系统“写成功”。最稳，但每次写都要等源盘。',
+            ack: '源盘写完并确认之后',
+            risk: '最低（写穿语义）',
+            l2: '不需要',
+            window: '无（不经过写回窗口）',
+            steps: ['收到写入', '写源盘', '等源盘确认', '向系统确认“写成功”'],
+            result: '写成功时，数据已经在机械盘上了。可以安全断电。',
+            journal: '关闭'
+        },
+        speed: {
+            title: '极速模式',
+            desc: '<strong>极速模式</strong>：RAM 写回。数据先放进内存缓冲，立刻告诉系统“写成功”；默认 2 秒后按 LBA 合并写回机械盘。',
+            ack: '进入内存缓冲后立即',
+            risk: '窗口内已确认的写会丢失',
+            l2: '不需要',
+            window: '默认 2 秒（可调 0.5–10 秒）',
+            steps: ['收到写入', '放进 RAM 写回缓冲', '立即向系统确认“写成功”', '等待写回窗口（默认 2 秒）', '按 LBA 合并写入源盘', '落盘完成'],
+            result: '写成功时，数据还只在内存里。断电 / 蓝屏 / 强杀可能丢掉它。',
+            journal: '关闭'
+        },
+        protected: {
+            title: '极速 · 断电保护',
+            desc: '<strong>极速 · 断电保护</strong>：写先追加到 L2 上的 <code>wb.journal</code> 并 fsync，再确认“写成功”；2 秒后合并落盘，成功后截断日志。断电重启时按日志重放。',
+            ack: '写回日志 fsync 之后',
+            risk: '日志可重放（仍需正确恢复）',
+            l2: '必须给该盘启用 L2',
+            window: '默认 2 秒（可调 0.5–10 秒）',
+            steps: ['收到写入', '追加到 wb.journal', 'fsync 日志', '向系统确认“写成功”', '等待写回窗口（默认 2 秒）', '合并写入源盘', '截断日志'],
+            result: '写成功时，数据已持久化在 L2 日志里。断电后下次启动会检查并重放非空日志。',
+            journal: '关闭'
+        }
+    };
+
+    var flow = document.getElementById('flow');
+    var packet = document.getElementById('packet');
+    var appNode = document.getElementById('appNode');
+    var cacheNode = document.getElementById('cacheNode');
+    var diskNode = document.getElementById('diskNode');
+    var ack = document.getElementById('ack');
+    var bufferBox = document.getElementById('bufferBox');
+    var journalBox = document.getElementById('journalBox');
+    var bufferVal = document.getElementById('bufferVal');
+    var journalVal = document.getElementById('journalVal');
+    var stepsEl = document.getElementById('steps');
+    var resultEl = document.getElementById('result');
+    var stageText = document.getElementById('stageText');
+    var runBtn = document.getElementById('runBtn');
+    var modeDesc = document.getElementById('modeDesc');
+    var factAck = document.getElementById('factAck');
+    var factRisk = document.getElementById('factRisk');
+    var factL2 = document.getElementById('factL2');
+    var factWindow = document.getElementById('factWindow');
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.mode-tab'));
+
+    var currentMode = 'safe';
+    var runId = 0;
+    var stepNodes = [];
+
+    function sleep(ms) {
+        return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    }
+
+    function centerOf(el) {
+        var f = flow.getBoundingClientRect();
+        var r = el.getBoundingClientRect();
+        return {
+            x: r.left - f.left + r.width / 2,
+            y: r.top - f.top + r.height / 2
+        };
+    }
+
+    function movePacketTo(el, label) {
+        var c = centerOf(el);
+        packet.textContent = label;
+        packet.style.left = c.x + 'px';
+        packet.style.top = c.y + 'px';
+        packet.classList.add('show');
+    }
+
+    function hidePacket() {
+        packet.classList.remove('show');
+    }
+
+    function flashEl(el) {
+        el.classList.remove('flash');
+        void el.offsetWidth;
+        el.classList.add('flash');
+    }
+
+    function setBuffer(text, active) {
+        bufferVal.textContent = text;
+        bufferBox.classList.toggle('on', !!active);
+        bufferBox.classList.toggle('dim', !active);
+    }
+
+    function setJournal(text, active) {
+        journalVal.textContent = text;
+        journalBox.classList.toggle('on', !!active);
+        journalBox.classList.toggle('dim', !active);
+    }
+
+    function setStep(index) {
+        stepNodes.forEach(function (node, i) {
+            node.classList.toggle('active', i === index);
+            node.classList.toggle('done', i < index);
+        });
+        if (index < 0) {
+            stepNodes.forEach(function (node) { node.classList.remove('done'); });
+        }
+    }
+
+    function renderMode(mode) {
+        var m = modes[mode];
+        modeDesc.innerHTML = m.desc;
+        factAck.textContent = m.ack;
+        factRisk.textContent = m.risk;
+        factL2.textContent = m.l2;
+        factWindow.textContent = m.window;
+
+        stepsEl.innerHTML = '';
+        stepNodes = [];
+        m.steps.forEach(function (text) {
+            var li = document.createElement('li');
+            li.textContent = text;
+            stepsEl.appendChild(li);
+            stepNodes.push(li);
+        });
+        resetVisuals();
+    }
+
+    function resetVisuals() {
+        hidePacket();
+        ack.classList.remove('show');
+        setBuffer('0 块', currentMode !== 'safe' ? false : false);
+        bufferBox.classList.add('dim');
+        setJournal('关闭', false);
+        setStep(-1);
+        resultEl.textContent = '点击“模拟一次写入”开始。';
+        stageText.textContent = '点击按钮开始。';
+    }
+
+    function selectMode(mode) {
+        if (!modes[mode]) { return; }
+        currentMode = mode;
+        runId++;
+        tabs.forEach(function (tab) {
+            tab.classList.toggle('active', tab.dataset.mode === mode);
+        });
+        runBtn.disabled = false;
+        renderMode(mode);
+    }
+
+    function showAck() {
+        ack.classList.add('show');
+        flashEl(appNode);
+    }
+
+    async function run() {
+        var id = ++runId;
+        var mode = currentMode;
+        var m = modes[mode];
+        runBtn.disabled = true;
+        resetVisuals();
+
+        function cancelled() { return id !== runId; }
+        async function wait(ms) {
+            await sleep(ms);
+            if (cancelled()) { throw new Error('cancelled'); }
+        }
+        function step(i) {
+            if (cancelled()) { return; }
+            setStep(i);
+        }
+
+        try {
+            hidePacket();
+            ack.classList.remove('show');
+
+            if (mode === 'safe') {
+                setBuffer('不使用', false);
+                setJournal('关闭', false);
+                stageText.textContent = '收到写入…';
+                step(0);
+                movePacketTo(appNode, '4K 写');
+                await wait(600);
+                movePacketTo(cacheNode, '4K 写');
+                flashEl(cacheNode);
+                await wait(650);
+                step(1);
+                stageText.textContent = '写穿：直接写源盘…';
+                movePacketTo(diskNode, '4K 写');
+                flashEl(diskNode);
+                await wait(750);
+                step(2);
+                stageText.textContent = '等待源盘确认…';
+                await wait(650);
+                step(3);
+                hidePacket();
+                showAck();
+                stageText.textContent = '源盘写完后，才向系统确认“写成功”。';
+                resultEl.textContent = m.result;
+                setStep(stepNodes.length);
+                await wait(900);
+                ack.classList.remove('show');
+            } else if (mode === 'speed') {
+                setBuffer('0 块', true);
+                setJournal('关闭', false);
+                stageText.textContent = '收到写入…';
+                step(0);
+                movePacketTo(appNode, '4K 写');
+                await wait(550);
+                movePacketTo(cacheNode, '4K 写');
+                flashEl(cacheNode);
+                await wait(650);
+                step(1);
+                setBuffer('1 块', true);
+                flashEl(bufferBox);
+                stageText.textContent = '放进 RAM 写回缓冲';
+                await wait(650);
+                step(2);
+                showAck();
+                stageText.textContent = '立刻告诉系统“写成功”——此时数据只在内存里。';
+                resultEl.textContent = '⚠ 写成功时，数据还只在 RAM 里；断电 / 强杀会丢。';
+                await wait(850);
+                step(3);
+                stageText.textContent = '等待写回窗口（默认 2 秒，动画缩短）…';
+                await wait(1500);
+                step(4);
+                hidePacket();
+                movePacketTo(cacheNode, '合并批');
+                await wait(250);
+                movePacketTo(diskNode, '合并批');
+                flashEl(diskNode);
+                setBuffer('0 块', true);
+                await wait(750);
+                step(5);
+                hidePacket();
+                stageText.textContent = '落盘完成，缓冲清空。';
+                setStep(stepNodes.length);
+                await wait(700);
+            } else {
+                setBuffer('0 块', true);
+                setJournal('关闭', false);
+                stageText.textContent = '收到写入…';
+                step(0);
+                movePacketTo(appNode, '4K 写');
+                await wait(550);
+                movePacketTo(cacheNode, '4K 写');
+                flashEl(cacheNode);
+                await wait(650);
+                step(1);
+                setJournal('已记录', true);
+                setBuffer('1 块', true);
+                flashEl(journalBox);
+                stageText.textContent = '先追加到 L2 写回日志…';
+                await wait(700);
+                step(2);
+                setJournal('已 fsync', true);
+                flashEl(journalBox);
+                stageText.textContent = 'fsync 日志，确保写入真正落到了 L2 设备上…';
+                await wait(800);
+                step(3);
+                showAck();
+                stageText.textContent = '日志持久化后，才告诉系统“写成功”。';
+                resultEl.textContent = '✓ 写成功时，数据已在 wb.journal 里；断电后下次启动会检查并重放。';
+                await wait(850);
+                step(4);
+                stageText.textContent = '等待写回窗口（默认 2 秒，动画缩短）…';
+                await wait(1500);
+                step(5);
+                hidePacket();
+                movePacketTo(cacheNode, '合并批');
+                await wait(250);
+                movePacketTo(diskNode, '合并批');
+                flashEl(diskNode);
+                setBuffer('0 块', true);
+                await wait(750);
+                step(6);
+                setJournal('已截断', true);
+                stageText.textContent = '源盘写完后截断日志，缓冲清空。';
+                setStep(stepNodes.length);
+                await wait(700);
+            }
+        } catch (e) {
+            if (e && e.message !== 'cancelled') { throw e; }
+        } finally {
+            if (id === runId) {
+                runBtn.disabled = false;
+            }
+        }
+    }
+
+    tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+            if (runBtn.disabled) { return; }
+            selectMode(tab.dataset.mode);
+        });
+    });
+    runBtn.addEventListener('click', run);
+
+    window.addEventListener('resize', function () {
+        hidePacket();
+    });
+
+    selectMode('safe');
+})();
+</script>
+</body>
+</html>

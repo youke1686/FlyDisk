@@ -60,6 +60,11 @@ namespace FlyDisk.Theming
         /// <summary>系统"应用使用浅色 / 深色"的开关所在位置</summary>
         private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
+        // ===== 主题模式（用户可选 system/light/dark）=====
+        public const string ThemeModeSystem = "system";
+        public const string ThemeModeLight = "light";
+        public const string ThemeModeDark = "dark";
+
         /// <summary>DWM 深色标题栏属性（Win10 20H1+ 与 Win11 都是 20；更早的预览版是 19）</summary>
         private const int DwmwaUseImmersiveDarkMode = 20;
         private const int DwmwaUseImmersiveDarkModeLegacy = 19;
@@ -120,10 +125,44 @@ namespace FlyDisk.Theming
         /// **只在深色下装渲染器**：浅色沿用系统默认那个，菜单 / 状态栏的观感才与改动前完全一致
         /// （自己装一个 ProfessionalColorTable 会把下拉底色、选中高亮都换成我方取值，浅色下就是无谓的改动）。
         /// </summary>
-        public static void Initialize()
+        public static void Initialize(string? themeMode = null)
         {
-            _palette = DetectIsDark() ? ThemePalette.Dark : ThemePalette.Light;
-            if (_palette.IsDark) ToolStripManager.Renderer = StripRenderer;
+            SetThemeMode(themeMode);
+        }
+
+        /// <summary>
+        /// 按用户选择（system/light/dark）或系统设置定调色板。返回是否深色。
+        /// 只改调色板，不负责重刷已打开窗体（见 <see cref="UIThemeHelper.ApplyThemeMode"/>）。
+        /// </summary>
+        public static bool SetThemeMode(string? themeMode)
+        {
+            bool dark = ResolveDark(themeMode);
+            _palette = dark ? ThemePalette.Dark : ThemePalette.Light;
+            if (dark) ToolStripManager.Renderer = StripRenderer;
+            return dark;
+        }
+
+        /// <summary>把配置里的字符串归一到三种合法值；未知值按 system。</summary>
+        public static string NormalizeThemeMode(string? mode)
+        {
+            if (string.Equals(mode, ThemeModeDark, StringComparison.OrdinalIgnoreCase)) return ThemeModeDark;
+            if (string.Equals(mode, ThemeModeLight, StringComparison.OrdinalIgnoreCase)) return ThemeModeLight;
+            return ThemeModeSystem;
+        }
+
+        private static bool ResolveDark(string? themeMode)
+        {
+            // 调试/截图强制值优先（见 DetectIsDark）
+            string? forced = Environment.GetEnvironmentVariable("FLYDISK_FORCE_DARK");
+            if (forced == "1") return true;
+            if (forced == "0") return false;
+
+            return NormalizeThemeMode(themeMode) switch
+            {
+                ThemeModeDark => true,
+                ThemeModeLight => false,
+                _ => DetectIsDark(),
+            };
         }
 
         /// <summary>把一个控件排除在换肤之外（连同它的子树）。要在该控件首次上色之前调用</summary>
@@ -146,6 +185,11 @@ namespace FlyDisk.Theming
         /// </summary>
         private static bool DetectIsDark()
         {
+            // 调试/截图用：FLYDISK_FORCE_DARK=1 / 0 可强制深浅色（不影响正式版默认行为）。
+            string? forced = Environment.GetEnvironmentVariable("FLYDISK_FORCE_DARK");
+            if (forced == "1") return true;
+            if (forced == "0") return false;
+
             try
             {
                 if (SystemInformation.HighContrast) return false;
@@ -166,6 +210,14 @@ namespace FlyDisk.Theming
         private static void ApplyControl(Control control, ThemePalette p)
         {
             if (Excluded.Contains(control)) return;   // 连同子树一起放过
+
+            // AntdUI 控件由 UIThemeHelper 统一上色（它认识圆角/阴影/主题色）。
+            // 这里只递归它的子控件，避免原生主题把 AntdUI 的底色刷成系统灰。
+            if (control is AntdUI.IControl)
+            {
+                foreach (Control child in control.Controls) ApplyControl(child, p);
+                return;
+            }
 
             switch (control)
             {

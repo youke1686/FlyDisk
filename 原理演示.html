@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>原理演示 · FlyDisk</title>
+<title>读缓存原理演示 · FlyDisk</title>
 <style>
     /* ===================================================================
        字体
@@ -12,7 +12,7 @@
        =================================================================== */
     @font-face {
         font-family: 'FusionPixel';
-        src: url('../FlyDisk/fusion-pixel-12px-proportional-zh_hans.ttf') format('truetype');
+        src: url('FlyDisk/fusion-pixel-12px-proportional-zh_hans.ttf') format('truetype');
         font-display: swap;
     }
 
@@ -535,6 +535,28 @@
         letter-spacing: .04em;
         color: rgba(74, 95, 130, .45);
     }
+
+    /* 去「写入与三档模式」演示的入口 */
+    .demo-link {
+        position: absolute;
+        right: 140px;
+        top: 136px;
+        z-index: 6;
+        padding: 8px 18px;
+        border-radius: 999px;
+        border: 2px solid rgba(20, 120, 255, .35);
+        background: rgba(255, 255, 255, .82);
+        color: #0B4FA8;
+        font-size: 19px;
+        font-weight: 700;
+        text-decoration: none;
+        transition: transform .2s, background .2s, box-shadow .2s;
+    }
+    .demo-link:hover {
+        transform: translateY(-2px);
+        background: #fff;
+        box-shadow: 0 8px 20px rgba(23, 32, 51, .14);
+    }
 </style>
 </head>
 <body>
@@ -544,12 +566,13 @@
 
         <!-- 页眉 -->
         <div class="head">
-            <div class="kicker">原理</div>
+            <div class="kicker">原理 · 读缓存</div>
             <h1 class="title">为什么加速后能变快</h1>
             <div class="subtitle">同一个文件，被反复读取</div>
         </div>
 
         <div class="state-badge" id="stateBadge">加速前</div>
+        <a class="demo-link" href="原理演示_写入.html" onclick="event.stopPropagation()">写入与三档模式 →</a>
 
         <!-- 唯一的来源 -->
         <div class="source">原神</div>
@@ -563,7 +586,7 @@
 
         <!-- 缓存框：FlyDisk 左边，缓存副本都放这儿（按编号顺序自动排） -->
         <div class="cache-box" id="cacheBox">
-            <div class="cap">高速缓存</div>
+            <div class="cap">L1 内存 / L2 SSD</div>
         </div>
 
         <!-- 光晕 + 中间的 FlyDisk 图标（代表缓存层） -->
@@ -832,7 +855,7 @@
     function render() {
         stage.classList.toggle('on', accelerated);
         badge.textContent = accelerated ? '加速后' : '加速前';
-        noteLayer.textContent = accelerated ? '命中 · 请求到此为止' : '这一层还没启用 · 请求直接落到盘上';
+        noteLayer.textContent = accelerated ? 'L1/L2 命中 · 请求到此为止' : '缓存未启用 · 请求直接落到盘上';
         noteDisk.textContent = accelerated ? '不再寻道' : '反复寻道';
         if (!accelerated) {                     // 没加速就没有缓存：框清空、队伍解散
             clearCacheBox();

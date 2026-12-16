@@ -12,6 +12,7 @@
 | DiskAccessLibrary | 1.6.3 | `Disk` 等磁盘基类（`CachedPhysicalDisk` 继承 `Disk`） | LGPL-3.0-or-later | 同上 |
 | DiskAccessLibrary.Win32 | 1.6.3 | `PhysicalDiskControl`：磁盘几何，联机状态，设备号，设备描述符 | LGPL-3.0-or-later | 同上 |
 | System.ServiceProcess.ServiceController | 10.0.12 | 启动 MSiSCSI 服务 | MIT | `dotnet-runtime-LICENSE-MIT.txt` + `ServiceController-THIRD-PARTY-NOTICES.txt` |
+| AntdUI | 2.4.22 | WinForms 控件与主题（窗口 / 导航 / 按钮 / 输入 / 卡片 / 深浅色），主框架与 T1–T4 弹窗使用 | Apache-2.0 | `AntdUI-LICENSE-Apache-2.0.txt` |
 
 **版权声明**
 
@@ -19,6 +20,8 @@
   - 来源：https://github.com/TalAloni/iSCSIConsole ，https://github.com/TalAloni/DiskAccessLibrary
 - System.ServiceProcess.ServiceController：Copyright (c) .NET Foundation and Contributors
   - 来源：https://github.com/dotnet/dotnet
+- AntdUI：Copyright (c) AntdUI contributors
+  - 来源：https://github.com/AntdUI/AntdUI
 
 **LGPL-3.0 合规要点（前三个库）**
 
@@ -47,13 +50,16 @@
 
 **版权声明**：Copyright © Tal Aloni 2012-2024
 
-**改动说明（均为 FlyDisk 增量，文件内以“FlyDisk 增量”注释标出）**：
+**改动说明（均为 FlyDisk 增量，文件内以“FlyDisk 增量”注释标出；共 11 个文件）**：
 
-1. `VirtualSCSITarget`：`SynchronizeCache10/16` 真正调用 `IFlushableBlockDevice.Flush()/FlushRange()`（上游直接返回 Good）；Write6/10/16 解析并执行 FUA；Caching 页的 WCE/RCD 可配置（默认 WCE=0、RCD=1）。
-2. `SCSICommandDescriptorBlock`：补 `SynchronizeCache16`（0x91）的解析与分发；10/16 字节 CDB 解析并回写 FUA 位。
-3. `ISCSISession.IsFirstCmdSNPreceding`：`2 ^ 31 - 1`（异或，实际 28）改为 `(1u << 31) - 1`。
-4. `CountdownLatch.WaitUntilZero(int)` 与登出/连接释放：加 10 秒超时，避免一条卡住的 SCSI 命令永久挂住停止流程。
-5. 新增 `IFlushableBlockDevice` 接口（`DiskAccessLibrary.Disk` 没有 Flush，故旁挂）。
+1. `ISCSI/SCSITarget/VirtualSCSITarget.cs`：`SynchronizeCache10/16` 真正调用 `IFlushableBlockDevice.Flush()/FlushRange()`（上游直接返回 Good）；Write6/10/16 解析并执行 FUA；Caching 页的 WCE/RCD 可配置（默认 WCE=0、RCD=1）；W8.1 热路径日志门禁（先判级别再格式化）。
+2. `ISCSI/SCSI/SCSICommandDescriptorBlock/SCSICommandDescriptorBlock.cs`：补 `SynchronizeCache16`（0x91）的解析与分发；10/16 字节 CDB 解析并回写 FUA 位。
+3. `ISCSI/ISCSI.Server/ISCSISession.cs`：`IsFirstCmdSNPreceding` 由 `2 ^ 31 - 1`（异或，实际 28）改为 `(1u << 31) - 1`。
+4. `Utilities/Threading/CountdownLatch.cs`、`ISCSI/ISCSI.Server/ConnectionManager.cs`、`ISCSI/ISCSI.Server/ISCSIServer.Logout.cs`：登出/连接释放等待加 10 秒超时，避免一条卡住的 SCSI 命令永久挂住停止流程。
+5. `ISCSI/SCSITarget/IFlushableBlockDevice.cs`（新增）：`IFlushableBlockDevice` 接口（`DiskAccessLibrary.Disk` 没有 Flush，故旁挂）。
+6. `ISCSI/ISCSI.Server/ISCSITarget.cs`：Caching 页 WCE 可配置（写透传 false，写回由 TargetService 置 true）。
+7. `ISCSI/ISCSI.Server/ISCSIServer.cs`、`ISCSI/ISCSI.Server/ISCSIServer.PDUProcessor.cs`：W8.1 日志门禁、接收/解析/校验/分发/入队与发送分段计时、收发缓冲加大、响应攒批发送（scatter-gather，单次 16 条或 64 KiB 封顶）。
+8. `ISCSI/SCSITarget/SCSITarget.cs`：W8.2-7 命令队列 worker 异常隔离（错误完成当前命令/回调）并补 `Stop()`/`WorkerAlive` 收尾，修复原库 worker 线程永不退出。
 
 **改动说明**：只调整了命名空间与文件布局；删除了 CLI 外壳、盘符转换器与模块扫描；过滤判据改为"句柄原始设备路径是否以目标盘的卷前缀开头"，并加入取消与进度回调。原实现的 `Watchdog` / `WorkerThreadWithDeadLockDetection` 未采用（它会留下无法终止的线程）。
 
@@ -105,6 +111,7 @@
 | `ServiceController-THIRD-PARTY-NOTICES.txt` | .NET 运行时所用第三方组件声明（随该程序集分发） |
 | `fusion-pixel-font-LICENSE-OFL.txt` | Fusion Pixel Font 字体本体 |
 | `fusion-pixel-font-LICENSE-MIT.txt` | Fusion Pixel Font 工具链 |
+| `AntdUI-LICENSE-Apache-2.0.txt` | AntdUI（WinForms 控件与主题） |
 
 ---
 
@@ -116,6 +123,7 @@
 
 - LGPL-3.0-or-later 组件（FlyDisk.ISCSI，DiskAccessLibrary，DiskAccessLibrary.Win32）：LGPLv3 明确允许与 GPLv3 作品组合，方向兼容；仍须满足第一节的声明与可替换要求。
 - MIT 组件（System.ServiceProcess.ServiceController）：MIT 与 GPLv3 兼容，保留版权与许可声明即可。
+- Apache-2.0 组件（AntdUI）：与 GPLv3 双向兼容；保留版权与许可声明，`AntdUI.dll` 可替换。
 - Fusion Pixel Font（SIL OFL 1.1）：字体以资源形式随程序分发，字体本身继续适用 OFL，不因宿主程序改用 GPLv3 而改变；OFL 亦明确不限制作该字体渲染出的内容与宿主软件代码。
 
 上述第三方代码并未并入本项目自身的 GPL 授权范围，各自许可证互不影响。

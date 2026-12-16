@@ -35,9 +35,13 @@ namespace FlyDisk.Models
         /// <summary>最近一次"出厂重置"的原因（供启动流程落诊断日志；空 = 没有重置）</summary>
         public static string LastResetReason { get; private set; } = string.Empty;
 
+        /// <summary>最近一次旧版配置迁移的说明（空 = 没有迁移）；供启动流程提示一次。</summary>
+        public static string LastMigrationNotice { get; private set; } = string.Empty;
+
         public static DiskConfig Load()
         {
             LastResetReason = string.Empty;
+            LastMigrationNotice = string.Empty;
             try
             {
                 if (!File.Exists(ConfigPath)) return NewDefault();
@@ -47,6 +51,12 @@ namespace FlyDisk.Models
                 if (config == null)
                 {
                     return ResetToDefault("config.json 解析结果为空");
+                }
+                if (TryMigrate(config, out string migrationNotice))
+                {
+                    LastMigrationNotice = migrationNotice;
+                    Save(config, out _);
+                    return config;
                 }
                 if (config.SchemaVersion != ServiceConstants.ConfigSchemaVersion)
                 {
@@ -60,6 +70,24 @@ namespace FlyDisk.Models
                 // 用户手改坏了也走这里：保留旧文件、出厂重置，不把程序卡死在启动阶段
                 return ResetToDefault(ex.Message);
             }
+        }
+
+        /// <summary>
+        /// W8.2-10（C-4）：v2 -> v3 保留用户配置的迁移；返回 true 表示已迁移并需要写回。
+        /// v3 没有新增必填字段：旧配置里的 L1MaxBytes=0 仍表示"自动 25% 物理内存"，
+        /// 迁移只升级版本号并在启动时给一次变更提示。
+        /// </summary>
+        internal static bool TryMigrate(DiskConfig config, out string notice)
+        {
+            notice = string.Empty;
+            if (config.SchemaVersion == ServiceConstants.ConfigSchemaVersion) return false;
+            if (config.SchemaVersion == 2 && ServiceConstants.ConfigSchemaVersion == 3)
+            {
+                config.SchemaVersion = ServiceConstants.ConfigSchemaVersion;
+                notice = "config.json 已从版本 2 迁移到 3（保留原配置；L1 默认硬上限为物理内存 25%）";
+                return true;
+            }
+            return false;
         }
 
         /// <summary>

@@ -41,7 +41,7 @@ namespace FlyDisk
     ///
     /// 只渲染**当前选中的那一页**（切页时再渲一次）：两页内容差得远，没必要每秒都算一遍。
     /// </summary>
-    public partial class Inspector : ThemedForm, ILocalizable
+    public partial class Inspector : AntdUI.Window, ILocalizable
     {
         /// <summary>取当前会话引擎列表（打开期间会话可能增减，所以每秒现取）</summary>
         private readonly Func<IReadOnlyList<TargetService>> _getEngines;
@@ -56,6 +56,7 @@ namespace FlyDisk
         private bool _syncingPicker;
 
         private readonly Timer _timer;
+        private bool _timerClosed;
 
         /// <summary>控件登记表（见 <see cref="ILocalizable"/>）：静态文本键 → 控件</summary>
         public Dictionary<string, List<Control>> TextBindings { get; } = new();
@@ -95,22 +96,40 @@ namespace FlyDisk
             return state;
         }
 
+        private readonly AntdUI.PageHeader _header = new();
+
         public Inspector(Func<IReadOnlyList<TargetService>> getEngines)
         {
             InitializeComponent();
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = new Size(800, 544);
+            Icon = AppIcon.Current;
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Text;
+            _header.ShowButton = true;
+            _header.ShowIcon = true;
+            _header.MaximizeBox = true;
+            _header.MinimizeBox = false;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
+            Controls.Add(_header);
+            UIThemeHelper.ApplyDpiScale(this);
             _getEngines = getEngines;
 
             tabPages.SelectedIndexChanged += (s, e) => Render();
             cmbDisk.SelectedIndexChanged += (s, e) =>
             {
                 if (_syncingPicker) return;
-                _selected = (cmbDisk.SelectedItem as DiskItem)?.Engine;
+                int index = cmbDisk.SelectedIndex;
+                _selected = index >= 0 && index < cmbDisk.Items.Count ? (cmbDisk.Items[index] as DiskItem)?.Engine : null;
                 Render();
             };
 
             _timer = new Timer { Interval = 1000 };
             _timer.Tick += (s, e) => Render();
             _timer.Start();
+            SyncRefreshTimer();
 
             Render();   // 打开即显示当前一帧
 
@@ -121,6 +140,13 @@ namespace FlyDisk
             Bind("insp.b.diskPicker", lblDiskPicker);
 
             LocalizationManager.Apply(this);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
         }
 
         /// <summary>登记一条「键 → 控件」（一条键可绑多个控件）</summary>
@@ -141,6 +167,7 @@ namespace FlyDisk
         public void ApplyDynamicText()
         {
             Text = Locale.T("menu.inspector");
+            _header.Text = Text;
             Render();
             briefView.Invalidate();
         }
@@ -255,7 +282,7 @@ namespace FlyDisk
             BlockSourceInfo? info = engine.SourceInfo;
             if (engine.LocalDiskNumber < 0 || info == null)
             {
-                // 本地形态不会走到这里（会话一定有盘号）；留个不含远程文案的兜底
+            // 会话一定有盘号；这里保留不含旧形态文案的兜底
                 return info?.Model ?? string.Empty;
             }
 
@@ -382,12 +409,37 @@ namespace FlyDisk
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            SyncRefreshTimer();
             // 最小化/恢复要**立刻**反应，不能等下一个 1 秒节拍（那会看见方块晚一步才冒出来/消失）
             SyncSpeedTile(_lastSpeeds);
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            SyncRefreshTimer();
+        }
+
+        /// <summary>隐藏/最小化时停掉 1 秒轮询；恢复显示后继续，不空转后台节拍。</summary>
+        private void SyncRefreshTimer()
+        {
+            if (_timerClosed || _timer is null || IsDisposed) return;
+            bool run = Visible && WindowState != FormWindowState.Minimized;
+            if (run)
+            {
+                if (!_timer.Enabled) _timer.Start();
+                briefView.Invalidate();
+            }
+            else
+            {
+                if (_timer.Enabled) _timer.Stop();
+                briefView.ReleaseDrawingResources();
+            }
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            _timerClosed = true;
             _timer.Stop();
             _timer.Dispose();
             _tile?.Dispose();   // 检查器关掉时方块不能留在桌面上（它是置顶的，留着就没人收得掉）
@@ -604,6 +656,9 @@ namespace FlyDisk
                     StatText.Num(s.BytesPerSector), StatText.Num(s.SectorsPerBlock))));
             sb.AppendLine(StatText.Line(Locale.T("insp.f.endpoint"),
                 Locale.T("insp.v.endpoint", s.ListenEndpoint, s.TargetIqn)));
+            sb.AppendLine(StatText.Line(Locale.T("insp.f.targetPath"),
+                Locale.T(s.ParallelTargetActive ? "insp.v.targetPathParallel" : "insp.v.targetPathLibrary",
+                    StatText.Num(s.ParallelTargetActive ? s.ParallelWorkersEffective : 1))));
             sb.AppendLine(StatText.Line(Locale.T("insp.f.bootState"),
                 Locale.T(s.DeviceWasOffline ? "insp.w.wasOffline" : "insp.w.wasOnline")));
 
@@ -730,6 +785,7 @@ namespace FlyDisk
 
         private Pen BorderPen = null!;
         private Pen TickPen = null!;
+        private SolidBrush? _speedShadeBrush;
 
         private const int PadX = 12;
         private const int PadY = 12;
@@ -787,6 +843,7 @@ namespace FlyDisk
             LoadStopBrush = new SolidBrush(p.LoadStop);
             BorderPen = new Pen(BorderColor);
             TickPen = new Pen(TickColor);
+            _speedShadeBrush = new SolidBrush(Color.White);
 
             Invalidate();
         }
@@ -805,6 +862,33 @@ namespace FlyDisk
             LoadStopBrush?.Dispose();
             BorderPen?.Dispose();
             TickPen?.Dispose();
+            _speedShadeBrush?.Dispose();
+
+            TrackBrush = null!;
+            DeepBrush = null!;
+            MidBrush = null!;
+            LightBrush = null!;
+            HoleBrush = null!;
+            FreeBrush = null!;
+            LoadNormalBrush = null!;
+            LoadEvictBrush = null!;
+            LoadStopBrush = null!;
+            BorderPen = null!;
+            TickPen = null!;
+            _speedShadeBrush = null;
+        }
+
+        /// <summary>隐藏/最小化时释放绘图句柄；下次绘制会按当前主题重建。</summary>
+        public void ReleaseDrawingResources()
+        {
+            if (IsDisposed) return;
+            ReleaseGdi();
+            _metricsCache.Clear();
+        }
+
+        private void EnsureDrawingResources()
+        {
+            if (TrackBrush == null || _speedShadeBrush == null) ApplyPalette(ThemeManager.Palette);
         }
 
         protected override void Dispose(bool disposing)
@@ -836,6 +920,7 @@ namespace FlyDisk
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            EnsureDrawingResources();
             Graphics g = e.Graphics;
             g.Clear(BackColor);
 
@@ -984,8 +1069,9 @@ namespace FlyDisk
         /// </summary>
         private void DrawSpeedBox(Graphics g, int x, int y, double speed, double peak)
         {
-            using var brush = new SolidBrush(SpeedShade(speed, peak));
-            g.FillRectangle(brush, x, y, BoxSide, BoxSide);
+            _speedShadeBrush ??= new SolidBrush(Color.White);
+            _speedShadeBrush.Color = SpeedShade(speed, peak);
+            g.FillRectangle(_speedShadeBrush, x, y, BoxSide, BoxSide);
             g.DrawRectangle(BorderPen, x, y, BoxSide - 1, BoxSide - 1);   // 纯白时也要看得见这个框
         }
 
@@ -1172,6 +1258,8 @@ namespace FlyDisk
         private Point _dragOffset;   // 按下时鼠标在窗口内的位置，拖动时用它保持光标与窗口的相对位置
         private bool _pressed;
         private bool _moved;
+        private SolidBrush? _leftBrush;
+        private SolidBrush? _rightBrush;
 
         /// <param name="onActivate">点击时回调（由 <see cref="Inspector"/> 用来把自己还原出来）</param>
         public SpeedTile(Action onActivate)
@@ -1209,7 +1297,8 @@ namespace FlyDisk
         public void LocateDefault()
         {
             Rectangle work = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 800, 600);
-            Location = new Point(work.Right - Width - 24, work.Bottom - Height - 24);
+            int margin = DpiScale.S(this, 24);
+            Location = new Point(work.Right - Width - margin, work.Bottom - Height - margin);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1221,12 +1310,26 @@ namespace FlyDisk
             int h = ClientSize.Height;
             int mid = w / 2;
 
-            using var left = new SolidBrush(BriefView.SpeedShade(_speeds.Delivered, _speeds.DeliveredPeak));
+            _leftBrush ??= new SolidBrush(Color.White);
+            _rightBrush ??= new SolidBrush(Color.White);
+            _leftBrush.Color = BriefView.SpeedShade(_speeds.Delivered, _speeds.DeliveredPeak);
             // 右半用**左半的刻度**（加速后读取的历史最大值），两半才可比——见 BriefView.DrawSpeedRows
-            using var right = new SolidBrush(BriefView.SpeedShade(_speeds.Source, _speeds.DeliveredPeak));
+            _rightBrush.Color = BriefView.SpeedShade(_speeds.Source, _speeds.DeliveredPeak);
 
-            g.FillRectangle(left, 0, 0, mid, h);
-            g.FillRectangle(right, mid, 0, w - mid, h);
+            g.FillRectangle(_leftBrush, 0, 0, mid, h);
+            g.FillRectangle(_rightBrush, mid, 0, w - mid, h);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _leftBrush?.Dispose();
+                _rightBrush?.Dispose();
+                _leftBrush = null;
+                _rightBrush = null;
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

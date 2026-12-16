@@ -15,8 +15,23 @@
 // You should have received a copy of the GNU General Public License
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
 
+using FlyDisk.Theming;
+
 namespace FlyDisk.Models
 {
+    /// <summary>写回日志的处理指令（启动前预检由用户选择；W8.2-1 fail-closed）。</summary>
+    public enum JournalDirective
+    {
+        /// <summary>未选择：若存在非空日志，引擎拒绝启动。</summary>
+        None = 0,
+        /// <summary>重放日志到源盘。</summary>
+        Replay = 1,
+        /// <summary>忽略并删除日志（界面必须完成二次强确认）。</summary>
+        Ignore = 2,
+        /// <summary>先终止本次启动，不动日志。</summary>
+        Abort = 3,
+    }
+
     /// <summary>
     /// 一块盘的 L2 配置（阶段 3 起）：每块盘自己的 L2 卷与容量上限。
     /// 同一条目且 <see cref="Enabled"/> = 这块盘参与 L2；停用只表示"本次不用 L2"，缓存文件保留。
@@ -101,12 +116,12 @@ namespace FlyDisk.Models
 
         /// <summary>
         /// **运行期**块几何（不落盘）。由 `Form1.BuildSessionConfig` 按"该盘的 L2 条目 + 源盘扇区"算好后
-        /// 随会话副本一起交给引擎与启动前预检；远程形态由引擎按最小块自行推导，可能为 null。
+        /// 随会话副本一起交给引擎与启动前预检；无法推导时由引擎按最小块自行兜底，可能为 null。
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public BlockGeometry? RuntimeGeometry { get; set; }
 
-        /// <summary>运行期：本次会话是否使用 L2（由每盘 L2 条目 / 远程旧字段解析后填入）</summary>
+        /// <summary>运行期：本次会话是否使用 L2（由 Form1 按每盘 L2 条目解析后填入）</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public bool EnableSsdCache { get; set; }
 
@@ -121,10 +136,32 @@ namespace FlyDisk.Models
         /// <summary>
         /// **运行期**：本次会话的模式策略（不落盘）。由 `Form1.BuildSessionConfig` 在会话创建时
         /// 按该盘的 `DiskModes` 条目解析一次；P0-PR1 只用于诊断日志，PR2 起才由引擎消费。
-        /// 远程形态固定为安全模式，不会为 null。
+        /// 无策略时由引擎回落安全模式。
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public CachePolicy? RuntimePolicy { get; set; }
+
+        /// <summary>
+        /// **运行期**：启动预检里用户对非空写回日志作出的选择（W8.2-1）。
+        /// 默认 <see cref="JournalDirective.None"/>；引擎发现非空日志而这里没有明确选择时
+        /// **fail-closed 拒绝启动**，绝不静默重放。不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public JournalDirective JournalDirective { get; set; } = JournalDirective.None;
+
+        /// <summary>
+        /// **运行期**：定位残留 <c>wb.journal</c> 的候选卷（来自 L2Disks[].CacheVolume 与
+        /// AppState.L2DiskSnapshots[].CacheVolume 去重）。不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public List<string> RuntimeJournalVolumes { get; set; } = new();
+
+        /// <summary>
+        /// **运行期**：额外的候选缓存目录（每个目录下直接找 wb.journal）。生产路径由卷 + 身份散列拼出目录；
+        /// 该字段用于测试与显式目录定位，不写 config.json。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public List<string> RuntimeJournalCacheDirectories { get; set; } = new();
 
         // ===== 界面 =====
 
@@ -133,6 +170,25 @@ namespace FlyDisk.Models
         /// 首次打开时按系统语言检测一次并写入（非中文系统 → en-US），此后以配置为准。
         /// </summary>
         public string Language { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 主页底部是否显示「机械硬盘小知识」滚动提示（需求 5；默认开）。
+        /// 关掉后那一块整体隐藏，也不再计时切换（见 <see cref="FlyDisk.TriviaRotation"/>）。
+        /// </summary>
+        public bool ShowTrivia { get; set; } = true;
+
+        /// <summary>
+        /// 外观模式：`system`（跟随系统，默认）/ `light`（浅色）/ `dark`（深色）。
+        /// 启动时读取；设置页修改后立即生效并写回。旧配置没有这个字段 ⇒ system。
+        /// </summary>
+        public string ThemeMode { get; set; } = ThemeManager.ThemeModeSystem;
+
+        /// <summary>
+        /// 停止加速成功后是否**对所有盘**自动联机（需求 2，默认关）。
+        /// 关 = 现状：只有未使用 L2 的盘自动联机，用了 L2 的盘保持脱机（跨重启账本才敢采信）；
+        /// 开 = 连用 L2 的盘也联机，代价是下次加速时这份缓存会被判过期、要先校验（界面会红字警告）。
+        /// </summary>
+        public bool AutoReonlineAfterStop { get; set; }
 
         /// <summary>
         /// 是否在启动加速时用 iSCSI 发起端**自动登录**目标。
@@ -152,14 +208,15 @@ namespace FlyDisk.Models
         /// <summary>
         /// **隐藏开关（W8.1）**：是否启用并行 target 外壳 <c>ScsiParallelTarget</c>。
         ///
-        /// 默认 false ⇒ 命令队列仍由库的 <c>SCSITarget</c> 管（单 worker、与 W7 及以前逐行一致）。
-        /// 打开后走 FlyDisk 自己的外壳：**P0 阶段仍是单 worker + 严格 FIFO，读写行为不变**，
-        /// 只额外记录"排队等了多久 / 执行花了多久"，用来把端到端时延拆成"运输 / 排队 / 执行"三段。
+        /// W8.2-8（B-9）：默认 **true**（旧 config.json 缺该字段时也按 true 解析）。
+        /// false ⇒ 回退到库的 <c>SCSITarget</c>（单 worker、与 W7 及以前逐行一致）。
+        /// true ⇒ 走 FlyDisk 自己的外壳：读 N worker / 写 1 worker 严格 FIFO / 其余 1 worker，
+        /// FLUSH 不进队列并等待写栅栏。
         ///
         /// 界面不提供入口，只能手改 config.json（与 <see cref="AllowRiskBypass"/> 同一口径）；
-        /// 会话启动时读一次，运行中改不生效。P1 起这条开关还会同时打开"读路径出锁 + 源盘并发 I/O"。
+        /// 会话启动时读一次，运行中改不生效。
         /// </summary>
-        public bool ParallelTarget { get; set; }
+        public bool ParallelTarget { get; set; } = true;
 
         /// <summary>
         /// 【W8.1】读 worker 数（仅 <see cref="ParallelTarget"/> 打开时生效，夹到 [1, 16]）。
@@ -257,5 +314,14 @@ namespace FlyDisk.Models
         /// 诊断开关：逐笔高频痕迹是否落盘。默认 false；失败 / 探针行始终落盘。
         /// </summary>
         public bool TraceFileLogging { get; set; } = false;
+
+        /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s，可配置）。</summary>
+        public int DrainTimeoutMs { get; set; } = 60000;
+
+        /// <summary>
+        /// W8.2-4（B-1）：关机/注销时刷写克隆卷的预算（毫秒，默认 15 s，可配置）。
+        /// 15 s 是给机械盘推完一次真实脏页积压的余量；0/负值按默认，夹到 [1 s, 60 s]。
+        /// </summary>
+        public int ShutdownFlushBudgetMs { get; set; } = 15000;
     }
 }

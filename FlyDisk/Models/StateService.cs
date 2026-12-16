@@ -124,7 +124,8 @@ namespace FlyDisk.Models
                 {
                     DiskIdentity = entry.DiskIdentity,
                     OwnerHash = entry.OwnerHash,
-                    BytesPerSector = entry.BytesPerSector
+                    BytesPerSector = entry.BytesPerSector,
+                    CacheVolume = entry.CacheVolume
                 });
             }
         }

@@ -551,7 +551,7 @@
 
 <div class="tip">
   <p>加速效果取决于你的访问是否「有热点缓存」。反复打开同一个软件、反复读同一批文件时最明显；全盘顺序读写这类没有重复的场景，加速收益有限。</p>
-  <p>目前不支持开机自启、自动加速，需要的话可以自己用 AI 随便贡献点代码&nbsp;</p>
+  <p>可在「设置」中开启登录时自启（任务计划程序）；自动开始加速仍需手动选择。</p>
 </div>
 
 <h2 id="cache-zh">两级缓存 L1 / L2</h2>
@@ -565,12 +565,12 @@
 </table>
 
 <h3>缓存怎么工作</h3>
-<p>我们目前只支持读缓存。当系统需要读取硬盘中的数据时：</p>
+<p>读缓存与三档写入策略（详见下方「三档模式」）。当系统需要读取硬盘中的数据时：</p>
 <p>系统默认行为：直接从源盘读取（会有少量内存缓存，但通常可以忽略）</p>
 <p>我们的行为：优先从 L1 L2 中读取数据，若 L1 L2 中均没有对应数据，才回到源盘读取数据，并同时直接存放到 L1 中，按需存放到 L2 中以便下次读取到相同数据时的加速</p>
 <p>L2 缓存是按需增长的：只有真正读到的数据才会写进 L2，容器也随写入逐步扩大，不会预先占满你设定的预算。</p>
-<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、或读不到计数</strong>则弹窗让你选择校验 / 清空 / 中止。<strong>可移动设备</strong>（USB、1394、SD、读卡器）在计数可读且未变化时<strong>不再每次强制校验</strong>；只有读不到计数时才回退到原来的保守口径。</div>
-<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数，可移动 / 热插拔设备仍会在每次启动时要求你确认。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
+<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数可读、可靠且没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、读不到计数、没有可用基线或计数未被证明可靠</strong>则一律视为不可信（内建盘 / 桥接盘 / 可移动盘同一口径，不再自动放行），在强警告框里让你选择校验 / 清空 / 中止。可移动设备在计数可读且未变化时不再每次强制校验；<strong>没有基线的桥接盘 / 读不到计数的盘每次启动都要校验</strong>。</div>
+<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数或没有基线，不论内建、可移动还是热插拔，都会在每次启动时按不可信处理并要求校验 / 清空 / 中止。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
 
 <h2 id="mainui-zh">主界面说明</h2>
 
@@ -613,14 +613,14 @@
 </ul>
 <p>「校验 L2」同样会在打开校验窗口前做一次检查（校验也要把源盘脱机），选项为「继续校验 / 终止校验」。</p>
 
-<h2 id="modes-zh">两种模式（安全 / 极速）</h2>
+<h2 id="modes-zh">三档模式（安全 / 极速 / 极速·断电保护）</h2>
 <p>点击菜单栏的「<strong>模式</strong>」直接打开模式管理，按盘设置；未配置的盘默认<strong>安全模式</strong>。为避免启停竞态，<strong>加速运行中不能改模式</strong>，保存后下一次启动生效。</p>
 <ul>
     <li><strong>安全模式</strong>：写透传 + 保守读；适合文档、邮件、账本等不能丢的数据。512 B / 非对齐的部分写如果命中缓存，会先拼成整块再刷新，不再把整块作废。</li>
-    <li><strong>极速模式</strong>：读侧 L2 激进准入、顺序流采样 1/16、read-around 32 块（只填 L1）；<strong>写侧已启用 RAM 写回（W6-2）</strong>——整块写先确认到内存并立即返回（部分写需先读旧块再打补丁），后台在“写回窗口”（默认 2 秒）内按 LBA 合并落盘；脏数据上限 = min(物理内存/8, 2 GiB)。Windows 的 FLUSH / FUA 会同步落盘。<strong>掉电会丢掉窗口内尚未落盘的写</strong>（勾选「掉电保护」可消除这个窗口，见下）。</li>
-    <li><strong>掉电保护 / 写回窗口</strong>：窗口可在模式管理里改（500–10000 ms）。勾选「掉电保护」（需该盘有 L2 缓存卷）后，写请求先追加到 <code>wb.journal</code> 并落盘，再确认；崩溃 / 断电后下次启动会先重放日志到源盘，然后把 L2 账本标记为“需校验”。不勾选则只保证“窗口内可能丢”，文件系统仍不会因此损坏。「L2 管理」清空缓存会一并删除 <code>wb.journal</code>。</li>
+    <li><strong>极速模式</strong>：读侧 L2 激进准入、顺序流采样 1/16、read-around 32 块（只填 L1）；<strong>写侧已启用 RAM 写回</strong>——整块写先确认到内存并立即返回（部分写需先读旧块再打补丁），后台在“写回窗口”（默认 2 秒）内按 LBA 合并落盘；脏数据上限 = min(物理内存/8, 2 GiB)。<strong>没有「极速·断电保护」时（无可用 L2 或只选了极速档）写回只在 RAM，断电、蓝屏或进程被强杀会丢掉窗口内已确认的写</strong>：模式管理里该状态会红字提示，启动前也必须经过红字强确认（保留该模式，不禁止）。</li>
+    <li><strong>掉电保护 / 写回窗口</strong>：窗口可在模式管理里改（500–10000 ms）。勾选「掉电保护」（需该盘有 L2 缓存卷）后，写请求先追加到 <code>wb.journal</code> 并落盘，再确认。崩溃 / 断电后下次启动会<strong>无条件</strong>定位并处理这块盘的写回日志（不依赖本次模式或是否启用 L2）：非空日志一律弹出强警告，三选——<strong>重放</strong> / <strong>忽略这些写</strong>（需再次确认永久丢失 N 块）/ <strong>先终止</strong>（默认）；重放成功后才自动截断日志，重放后 L2 账本标记为“需校验”。不勾选则只保证“窗口内可能丢”，文件系统仍不会因此损坏。「L2 管理」清空缓存<strong>永不删除 <code>wb.journal</code></strong>（日志按下次启动的强警告流程处理）。</li>
     <li>极速模式固定 L1 水位 85% / 95%、L2 保守线 95%、ghost 2.0；设置页里的 L1 / L2 调参只影响安全模式。</li>
-    <li>状态栏会显示「安全 N · 极速 M」；检查器详细页也会列出当前会话的模式与读/写策略。</li>
+<li>状态栏会显示「安全 N · 极速 M · 保护 K」；检查器详细页也会列出当前会话的模式与读/写策略。</li>
 </ul>
 <h2 id="settings-zh">设置界面</h2>
 <p>通过菜单「<strong>设置</strong>」打开，窗口分「<strong>基础</strong>」（左）与「<strong>高级</strong>」（右）两栏。</p>
@@ -630,8 +630,8 @@
     <li><strong>启用 L1 缓存</strong>：默认<strong>开启</strong>。关掉后不再用 L1 缓存，不影响 L2。</li>
     <li><strong>开始淘汰阈值（整机内存使用率）</strong>：默认 <code>80%</code>。系统内存使用率超过它时，开始淘汰冷块以释放内存。</li>
     <li><strong>停止缓存阈值（整机内存使用率）</strong>：默认 <code>90%</code>。若数据量过大无法及时淘汰，超过它时暂停接受新的缓存数据。需保持「淘汰 &lt; 停止」。</li>
-    <li><strong>L1 上限</strong>：L1 最多占用的内存。<code>0</code> = 自动取物理内存的 <code>25%</code>（最低 256 MiB）；也可填一个 GiB 值。勾选「按水位（不限）」则取消硬上限，只按上面两条水位淘汰。上限约束的是已分配的 Slab，调整后下次启动生效。</li>
-    <li><strong>启动后预热</strong>：默认开启，只对<strong>极速模式</strong>生效。启动后延迟 10 秒，优先取 L2 中访问过两次以上的热块；若一个都没有（第一遍刚写满 L2），退化为全部已填充的 L2 块，最多前 1M 块。按约 100 MB/s 顺序读回 L1；<strong>只读 L2，不回源盘、不写 L2</strong>。安全模式始终不预热；状态栏显示“预热 x%”，停止加速即可取消。</li>
+    <li><strong>L1 上限</strong>：L1 最多占用的内存。<code>0</code> = 自动取物理内存的 <code>25%</code>（最低 256 MiB）；也可填一个 GiB 值。勾选「按水位（不限）」则取消硬上限，只按上面两条水位淘汰。上限约束的是已分配的 Slab，调整后下次启动生效。旧版 config.json 升级时会保留原配置并提示这一默认值。</li>
+    <li><strong>启动后预热</strong>：默认开启，只对<strong>极速模式</strong>生效。启动后延迟 10 秒，优先取 L2 中访问过两次以上的热块；若没有则优先取访问过一次的块（freq≥1），仍没有（第一遍刚写满 L2）才退化为全部已填充块，且上限为 min(1M 块, L1 容量的 1/4)。按约 100 MB/s 顺序读回 L1；<strong>只读 L2，不回源盘、不写 L2</strong>。安全模式始终不预热；状态栏显示“预热 x%”，停止加速即可取消。</li>
     <li><strong>L2 摘要 + 「L2 管理」</strong>：这里只显示"已为几块盘配置 L2、合计上限"，具体的 L2 所在卷与上限在「L2 管理」里按盘维护（见下）。</li>
     <li><strong>「模式管理」</strong>：与 L2 管理并排，按盘选择安全 / 极速；它有自己的「确定」，点确定后立即生效并保存，不随设置窗口的「取消」回滚。</li>
     <li><strong>预计额外内存</strong>：除了缓存占用的部分外，为了加速所必须的内存占用。调整参数时请避免这个数字占用你的太多内存。由于实际使用时缓存会动态变化等，计算结果仅供参考。</li>
@@ -659,7 +659,7 @@
     <li><strong>索引内存预算</strong>：启动前会按“槽数 × 58 B + ghost × 40 B”估算常驻内存；超过物理内存的 10% 会拒绝启动，并提示你把块大小调大或降低 L2 上限。这是为了避免极端配置在启动时分配几十 GB 数组。</li>
 <li><strong>新建</strong>：末尾加一行空行，从下拉里选盘、选 L2 所在卷、填上限。</li>
     <li><strong>删除</strong>：移除这一行<strong>并删除它的缓存文件</strong>，释放硬盘空间。</li>
-    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容，实占归 0；下次加速会自动重建。</li>
+    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容（容器/索引），实占归 0；<strong>写回日志 <code>wb.journal</code> 会被保留</strong>，按下次启动的强警告流程处理；下次加速会自动重建。</li>
     
     
     <li><strong>选中一行</strong>后，窗口底部会显示这一行的完整详情（盘、卷、上限、实占、块大小、索引内存、启用、状态），列太窄时也可以在这里看全并复制。</li>
@@ -755,8 +755,8 @@
 <p>拿不准时：在「不匹配」弹窗选「否」中止启动，再到菜单「校验 L2」逐块比对、修复后再启动，是最稳的一步。</p>
 
 <h3 id="l2-bypass-zh">读不到 SMART 计数时：允许无视风险启动（隐藏选项）</h3>
-<p>如果某块可移动 / 热插拔盘每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
-<p>首次生效时程序会弹出一个风险确认框；确认后，不可信提示里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“上次没有正常关服”</strong>。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
+<p>如果某块盘（内建 / 桥接 / 可移动 / 热插拔）每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
+<p>首次生效时程序会弹出一个风险确认框；确认后，不可信强警告（深红对话框）里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“损坏 / 旧格式 / 上次没有正常关服”</strong>。每次选择「无视风险启动」都会把盘身份、时间与原因写入 <code>state.json</code> 和诊断日志作为审计记录。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
 <div class="warn"><strong>⚠ 注意：</strong>选「无视风险启动」意味着你接受“这块盘可能在别处被写过、而程序看不出来”的风险；如果缓存已经过期，程序可能返回过期数据。拿不准时不要用它，直接校验或清空。</div>
 
 <h3>启动时提示 L2 容量要放大 / 缩小，或说受缓存盘空间限制？</h3>
@@ -987,7 +987,7 @@
 
 <div class="tip">
   <p>Speedup depends on whether your workload has "hot spots". Repeatedly opening the same app or reading the same files benefits most; a purely sequential full-disk read/write with no reuse gains little.</p>
-  <p>Start-on-boot and auto-acceleration are not supported yet; if you want them, you are welcome to contribute a bit of code with AI.&nbsp;</p>
+<p>Start-on-boot (Task Scheduler) can be enabled in Settings; auto-starting acceleration still requires a manual start.</p>
 </div>
 
 <h2 id="cache-en">Two Cache Levels: L1 / L2</h2>
@@ -1001,12 +1001,12 @@
 </table>
 
 <h3>How caching works</h3>
-<p>For now we only support read caching. When the system needs to read data from the disk:</p>
+<p>Read caching plus three write tiers (see "Three Tiers" below). When the system needs to read data from the disk:</p>
 <p>Default system behavior: read straight from the source disk (there is a small amount of memory caching, usually negligible).</p>
 <p>Our behavior: prefer reading from L1 / L2; only when the data is in neither do we fall back to the source disk, and then we store it directly into L1 and, as needed, into L2, so that reading the same data next time is accelerated.</p>
 <p>The L2 cache grows on demand: only data that is actually read is written into it, and the container expands as it is written to — it does not occupy the whole limit up front.</p>
-<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, or counter unreadable</strong> brings up the verify / clear / abort dialog. <strong>Removable devices</strong> (USB, 1394, SD, card readers) are <strong>no longer verified on every start</strong> when the counter is readable and unchanged; only when the counter is unavailable does the old conservative rule apply.</div>
-<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable, removable / hot-pluggable disks still ask you on every start. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
+<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>readable, reliable and unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, counter unreadable, no usable baseline, or counter not proven reliable</strong> is treated as untrusted (same rule for internal / bridge / removable disks, no automatic pass), and a strong warning offers verify / clear / abort. Removable devices are no longer verified on every start when the counter is readable and unchanged; <strong>bridge disks with no baseline / disks with unreadable counters must be verified on every start</strong>.</div>
+<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable or there is no baseline, internal / removable / hot-pluggable disks are all treated as untrusted on every start and require verify / clear / abort. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
 
 <h2 id="mainui-en">Main Window</h2>
 
@@ -1050,14 +1050,14 @@
 </ul>
 <p>"Verify L2" performs the same check before opening the verification window (verification also takes the source disk offline), with "Continue Verification / Abort Verification".</p>
 
-<h2 id="modes-en">Two Modes (Safe / Speed)</h2>
+<h2 id="modes-en">Three Tiers (Safe / Speed / Speed·Protected)</h2>
 <p>Click "<strong>Mode</strong>" in the menu bar to open Mode Management directly and set modes per disk. A disk without an entry defaults to <strong>Safe</strong>. To avoid start/stop races, modes <strong>cannot be changed while acceleration is running</strong>; saved changes apply on the next start.</p>
 <ul>
     <li><strong>Safe</strong>: write-through + conservative reads; for documents, mail, ledgers and anything you cannot lose. A 512 B / unaligned partial write that hits the cache is merged into the whole block and refreshed instead of invalidating the whole block.</li>
-    <li><strong>Speed</strong>: read side uses aggressive L2 admission, sequential-stream sampling 1/16, and 32-block read-around (L1 only); the <strong>write side now uses RAM write-back (W6-2)</strong> — full-block writes are acknowledged into RAM immediately (partial writes read the old block and patch it first), then flushed in the background within the "write window" (default 2 s), merged in LBA order. Dirty cap = min(physical RAM / 8, 2 GiB). Windows FLUSH / FUA are flushed synchronously. <strong>A power loss loses writes still inside the window</strong> (enable write-back protection to close that window; see below).</li>
-    <li><strong>Power-loss protection / write window</strong>: the window is configurable in Mode Management (500–10000 ms). With <strong>write-back protection</strong> enabled (requires an L2 cache volume for that disk), each write is appended to <code>wb.journal</code> and flushed before it is acknowledged; after a crash/power loss the journal is replayed to the source disk at next startup, and the L2 ledger is marked "needs verification". Without it, writes inside the window may be lost, but the filesystem is not corrupted by the cache itself. Clearing L2 in L2 Management also deletes <code>wb.journal</code>.</li>
+    <li><strong>Speed</strong>: read side uses aggressive L2 admission, sequential-stream sampling 1/16, and 32-block read-around (L1 only); the <strong>write side uses RAM write-back</strong> — full-block writes are acknowledged into RAM immediately (partial writes read the old block and patch it first), then flushed in the background within the "write window" (default 2 s), merged in LBA order. Dirty cap = min(physical RAM / 8, 2 GiB). <strong>Without Speed·Protected (no usable L2 or the plain Speed tier), writes live only in RAM: power loss, bluescreen, or force-kill loses acknowledged writes in the window.</strong> Mode Management shows this in red and startup requires a red strong confirmation (the mode is kept, not banned).</li>
+    <li><strong>Power-loss protection / write window</strong>: the window is configurable in Mode Management (500–10000 ms). With <strong>write-back protection</strong> enabled (requires an L2 cache volume for that disk), each write is appended to <code>wb.journal</code> and flushed before it is acknowledged. After a crash/power loss, the next startup <strong>always</strong> locates and handles that disk's journal (regardless of the current mode or whether L2 is enabled): any non-empty journal shows a strong warning with three choices — <strong>Replay</strong> / <strong>Ignore these writes</strong> (requires a second confirmation that N blocks will be permanently lost) / <strong>Abort</strong> (default); the journal is truncated only after a successful replay, and the L2 ledger is marked "needs verification". Without it, writes inside the window may be lost, but the filesystem is not corrupted by the cache itself. Clearing L2 in L2 Management <strong>never deletes <code>wb.journal</code></strong> (the journal is handled by the startup strong-warning flow).</li>
     <li>Speed mode fixes L1 watermarks 85% / 95%, L2 conservative line 95%, ghost 2.0; the L1/L2 tuning fields in Settings affect Safe mode only.</li>
-    <li>The status bar shows "Safe N · Speed M"; the Inspector detail page also lists the session mode and read/write policies.</li>
+<li>The status bar shows "Safe N · Speed M · Protected K"; the Inspector detail page also lists the session mode and read/write policies.</li>
 </ul>
 <h2 id="settings-en">Settings</h2>
 <p>Open it from the "<strong>Settings</strong>" menu. The window has two columns: <strong>Basic</strong> (left) and <strong>Advanced</strong> (right).</p>
@@ -1067,8 +1067,8 @@
     <li><strong>Enable L1 cache</strong>: <strong>on</strong> by default. Turning it off stops using the L1 cache; it does not affect L2.</li>
     <li><strong>Eviction start threshold (overall system memory usage)</strong>: default <code>80%</code>. When system memory usage exceeds it, cold blocks start being evicted to free memory.</li>
     <li><strong>Stop caching threshold (overall system memory usage)</strong>: default <code>90%</code>. If too much data cannot be evicted in time and usage exceeds it, new cache data stops being accepted. Keep "eviction &lt; stop".</li>
-    <li><strong>L1 limit</strong>: maximum memory L1 may use. <code>0</code> = automatic 25% of physical RAM (minimum 256 MiB), or enter a GiB value. Tick "Watermark only (no cap)" to remove the hard cap and rely on the two watermarks above. The cap applies to allocated Slabs and takes effect on the next start.</li>
-    <li><strong>Preheat after start</strong>: enabled by default and applies to <strong>Speed mode only</strong>. After a 10 s delay, blocks accessed at least twice in L2 are preferred; if there are none (L2 was just filled in one pass), all populated L2 blocks are used instead, up to the first 1M by LBA. They are read back into L1 at about 100 MB/s. <strong>L2 reads only: no source reads, no L2 writes.</strong> Safe mode never preheats; the status bar shows "preheat x%", and stopping acceleration cancels it.</li>
+    <li><strong>L1 limit</strong>: maximum memory L1 may use. <code>0</code> = automatic 25% of physical RAM (minimum 256 MiB), or enter a GiB value. Tick "Watermark only (no cap)" to remove the hard cap and rely on the two watermarks above. The cap applies to allocated Slabs and takes effect on the next start. When upgrading an old config.json, existing settings are preserved and this default is explained once.</li>
+    <li><strong>Preheat after start</strong>: enabled by default and applies to <strong>Speed mode only</strong>. After a 10 s delay, blocks accessed at least twice in L2 are preferred; if there are none, blocks accessed once (freq≥1) are preferred, and only if those are also absent (L2 was just filled in one pass) are all populated L2 blocks used, capped at min(1M blocks, L1 capacity / 4). They are read back into L1 at about 100 MB/s. <strong>L2 reads only: no source reads, no L2 writes.</strong> Safe mode never preheats; the status bar shows "preheat x%", and stopping acceleration cancels it.</li>
     <li><strong>L2 summary + "L2 Management"</strong>: only shows how many disks have L2 configured and their total limit; per-disk volumes and limits are maintained in "L2 Management" (see below).</li>
     <li><strong>"Mode Management"</strong>: next to L2 Management; choose Safe / Speed per disk. It has its own "OK" which applies and saves immediately; cancelling Settings does not roll it back.</li>
     <li><strong>Estimated extra memory</strong>: memory required for acceleration in addition to the cache itself. Avoid letting this number take too much of your RAM; actual cache usage changes dynamically, so the result is only an estimate.</li>
@@ -1191,8 +1191,8 @@
 <p>If unsure: in the "mismatch" dialog choose No to abort startup, then run "Verify L2" from the menu to compare block by block and repair before starting — that is the safest step.</p>
 
 <h3 id="l2-bypass-en">When the SMART counter is unavailable: allow risky start (hidden option)</h3>
-<p>If a removable / hot-pluggable disk asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
-<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted dialog gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “last shutdown was not clean”</strong>. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
+<p>If a disk (internal / bridge / removable / hot-pluggable) asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
+<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted strong warning (deep-red dialog) gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “corrupt / old format / last shutdown was not clean”</strong>. Every “Start anyway” writes the disk identity, time and reason to <code>state.json</code> and the diagnostic log as an audit record. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
 <div class="warn"><strong>⚠ Note:</strong> “Start anyway” means you accept the risk that the disk may have been written elsewhere without the program being able to see it; if the cache is stale, the program may return stale data. Do not use it when in doubt — verify or clear instead.</div>
 
 <h3>At startup it says the L2 size will grow / shrink, or is limited by free space on the cache disk?</h3>

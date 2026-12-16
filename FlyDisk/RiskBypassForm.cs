@@ -27,45 +27,67 @@ namespace FlyDisk
     /// 才会在启动时出现。与 <see cref="WarningForm"/> 同样式，但两个选项是：
     /// 「确认了解风险」（左）/「恢复关闭」（右，关闭与 Esc 同义）。
     /// </summary>
-    public sealed class RiskBypassForm : ThemedForm
+    public sealed class RiskBypassForm : AntdUI.Window
     {
-        private readonly RichTextBox _body = new();
-        private readonly Button _confirm = new();
-        private readonly Button _revert = new();
+        private readonly AntdUI.PageHeader _header = new();
+        private readonly AntdUI.Input _body = new();
+        private readonly AntdUI.Button _confirm = new();
+        private readonly AntdUI.Button _revert = new();
 
         public RiskBypassForm()
         {
             Text = Locale.T("riskBypass.title");
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            FormBorderStyle = FormBorderStyle.None;
             MinimizeBox = false;
             MaximizeBox = false;
-            ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 340);
+            ClientSize = new Size(620, 450);
             ShowInTaskbar = true;
+            Icon = AppIcon.Current;
 
-            _body.Location = new Point(16, 16);
-            _body.Size = new Size(528, 260);
+            _header.Dock = DockStyle.Top;
+            _header.Height = 54;
+            _header.Text = Text;
+            _header.ShowButton = false;
+            _header.ShowIcon = true;
+            _header.DragMove = true;
+            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
+
+            _body.Location = new Point(18, 70);
+            _body.Size = new Size(584, 260);
+            _body.Multiline = true;
             _body.ReadOnly = true;
-            _body.BorderStyle = BorderStyle.None;
-            _body.ScrollBars = RichTextBoxScrollBars.Vertical;
+            _body.AutoScroll = true;
             _body.WordWrap = true;
             _body.TabStop = false;
+            _body.Tag = "ui:detail";
             _body.Text = Locale.T("riskBypass.body");
 
             _confirm.Text = Locale.T("riskBypass.confirm");
-            _confirm.Location = new Point(250, 292);
-            _confirm.Size = new Size(180, 30);
+            _confirm.Location = new Point(280, 386);
+            _confirm.Size = new Size(190, 40);
+            _confirm.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _confirm.DialogResult = DialogResult.OK;
 
             _revert.Text = Locale.T("riskBypass.revert");
-            _revert.Location = new Point(440, 292);
-            _revert.Size = new Size(104, 30);
+            _revert.Location = new Point(482, 386);
+            _revert.Size = new Size(120, 40);
+            _revert.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _revert.DialogResult = DialogResult.Cancel;
 
-            Controls.AddRange(new Control[] { _body, _confirm, _revert });
+            Controls.AddRange(new Control[] { _body, _confirm, _revert, _header });
             AcceptButton = _confirm;
             CancelButton = _revert;
+            UIThemeHelper.ApplyDpiScale(this);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ThemeManager.Apply(this);
+            UIThemeHelper.Apply(this);
         }
     }
 }

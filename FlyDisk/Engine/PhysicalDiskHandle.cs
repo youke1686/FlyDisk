@@ -175,8 +175,8 @@ namespace FlyDisk.Engine
 
         /// <summary>本块源的"身份与形状"（缓存层需要的那几项，见 <see cref="BlockSourceInfo"/>）</summary>
         /// <param name="allowOnlineLedger">用户明确选了「无视风险启动」时才传 true（见 <see cref="BlockSourceInfo.AllowOnlineLedger"/>）</param>
-        public BlockSourceInfo ToBlockSourceInfo(bool allowOnlineLedger = false)
-            => BlockSourceInfo.FromDisk(Info, WasOnline, allowOnlineLedger);
+        public BlockSourceInfo ToBlockSourceInfo(bool allowOnlineLedger = false, bool ledgerTrustEstablished = false)
+            => BlockSourceInfo.FromDisk(Info, WasOnline, allowOnlineLedger, ledgerTrustEstablished);
 
         /// <summary>
         /// 用**当前句柄**读一次 SMART 累计写入计数。失败返回 false（桥 / 盘不支持，不是错误）。
@@ -192,6 +192,22 @@ namespace FlyDisk.Engine
                 return false;
             }
             return SmartCounterReader.TryRead(handle, out snapshot, $"disk {Info.DiskNumber}");
+        }
+
+        /// <summary>
+        /// 用**当前独占句柄**读整页 SMART 原始数据（展示用：主页温度卡片 / SMART 信息窗口）。
+        /// 读不到返回 false（桥 / 盘不支持，不是错误）；**不抛异常、不重试**。
+        /// </summary>
+        public bool TryReadSmartPage(out byte[] page)
+        {
+            page = Array.Empty<byte>();
+            SafeFileHandle? handle = _handle;
+            if (handle == null || handle.IsInvalid || handle.IsClosed)
+            {
+                LogService.DebugFile($"SmartPage[disk {Info.DiskNumber}] handle invalid");
+                return false;
+            }
+            return SmartCounterReader.TryReadSmartPage(handle, out page, $"disk {Info.DiskNumber}");
         }
 
         /// <summary>
@@ -214,6 +230,31 @@ namespace FlyDisk.Engine
             {
                 LogService.DebugFile($"Smart[disk {diskNumber}] open failed: {ex.GetType().Name}: {ex.Message}");
                 snapshot = default;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 只读探测：临时开一个句柄读**整页** SMART（SMART 信息窗口用）。
+        /// 与 <see cref="TryReadSmartCounters(int, out SmartCounterSnapshot)"/> 同口径：读写方式打开、不改变盘状态、
+        /// 不抛异常。加速中的盘处于独占状态，这条会失败——调用方应优先用会话引擎的
+        /// <see cref="TargetService.TryReadSmartPage"/>。
+        /// </summary>
+        public static bool TryProbeSmartPage(int diskNumber, out byte[] page)
+        {
+            page = Array.Empty<byte>();
+            if (diskNumber < 0) return false;
+
+            try
+            {
+                using SafeFileHandle probe = CreateDiskHandle(diskNumber, FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete);
+                return SmartCounterReader.TryReadSmartPage(probe, out page, $"disk {diskNumber}");
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"SmartPage[disk {diskNumber}] open failed: {ex.GetType().Name}: {ex.Message}");
+                page = Array.Empty<byte>();
                 return false;
             }
         }
@@ -539,6 +580,45 @@ namespace FlyDisk.Engine
                 }
 
                 LogService.DebugFile($"磁盘 {diskNumber} 已确保脱机（persist=true；由“开机保持脱机”流程调用）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = Locale.T("engine.disk.offlineFailedWithError", diskNumber, ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// W8.2-4 候选 K：**临时**把克隆盘整盘脱机（<c>persist=false</c>），供停止流程在锁卷后
+        /// 立刻完成 iSCSI 登出；设备随会话消失，脱机属性不跨会话保留。
+        /// 与 <see cref="TryOffline"/> 的区别只在 persist：那个给源盘/开机保持脱机用，
+        /// 这个只用于克隆盘临时的“锁卷 → 脱机 → 登出”序列。
+        /// </summary>
+        public static bool TryOfflineClone(int diskNumber, out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                using SafeFileHandle probe = CreateAttributeHandle(diskNumber);
+                if (probe.IsInvalid)
+                {
+                    error = Locale.T("engine.disk.offlineNoWriteAccess", diskNumber, LastErrorText());
+                    return false;
+                }
+
+                if (!PhysicalDiskControl.SetOnlineStatus(probe, online: false, persist: false))
+                {
+                    error = Locale.T("engine.disk.offlineFailed", diskNumber);
+                    return false;
+                }
+
+                if (!PhysicalDiskControl.UpdateDiskProperties(probe))
+                {
+                    LogService.DebugFile($"克隆盘 {diskNumber} 已临时脱机，但重新枚举（IOCTL_DISK_UPDATE_PROPERTIES）失败");
+                }
+
+                LogService.DebugFile($"克隆盘 {diskNumber} 已临时脱机（persist=false；W8.2-4 K 锁卷后登出准备）");
                 return true;
             }
             catch (Exception ex)
@@ -933,7 +1013,7 @@ namespace FlyDisk.Engine
         /// 统一为 `型号|序列号`，**没有例外**：没有序列号时返回**空串**（fail-closed）。
         /// 以前会回落到 `型号|容量|扇区`，但那种"弱身份"在同型号同容量的两块盘之间会**指错盘**——
         /// 而本程序对目标盘做的是整盘脱机，指错盘的后果不可接受。现在无稳定身份的盘
-        /// 根本不允许作为加速目标（选盘框 / 引擎校验 / 远程授权前都会拒绝）。
+        /// 根本不允许作为加速目标（选盘框 / 引擎校验 / 占用检查前都会拒绝）。
         ///
         /// **与容器归属散列是两套表示**（见 <see cref="SsdCacheService"/> 的 ComputeDeviceIdentity）：
         /// 那个散列额外混入了容量与扇区，用于容器头与 L2 目录名，**刻意不动**。

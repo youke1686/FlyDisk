@@ -50,8 +50,10 @@ namespace FlyDisk
 
     internal sealed class ModeManageForm : ThemedForm, ILocalizable
     {
-        private const int RowHeight = 34;
-        private const int RowWidthMin = 970;
+        private const int RowHeight = 54;
+
+        /// <summary>行最小宽度：列布局见 <see cref="BuildRow"/>（三档下拉比原来的两档宽）</summary>
+        private const int RowWidthMin = 800;
 
         private readonly DiskConfig _config;
         private readonly List<ModeRow> _modeRows = new();
@@ -59,18 +61,17 @@ namespace FlyDisk
         private readonly Panel _header = new();
         private readonly Panel _rowsPanel = new();
         private readonly FlowLayoutPanel _rowsFlow = new();
-        private readonly Label _banner = new();
-        private readonly Label _hdrDisk = new();
-        private readonly Label _hdrIdentity = new();
-        private readonly Label _hdrMode = new();
-        private readonly Label _hdrJournal = new();
-        private readonly Label _hdrWindow = new();
-        private readonly Label _hdrStatus = new();
-        private readonly Button _allSafe = new();
-        private readonly Button _allSpeed = new();
-        private readonly Button _help = new();
-        private readonly Button _cancel = new();
-        private readonly Button _ok = new();
+        private readonly AntdUI.Label _banner = new();
+        private readonly AntdUI.Label _hdrDisk = new();
+        private readonly AntdUI.Label _hdrIdentity = new();
+        private readonly AntdUI.Label _hdrMode = new();
+        private readonly AntdUI.Label _hdrWindow = new();
+        private readonly AntdUI.Label _hdrStatus = new();
+        private readonly AntdUI.Button _allSafe = new();
+        private readonly AntdUI.Button _allSpeed = new();
+        private readonly AntdUI.Button _help = new();
+        private readonly AntdUI.Button _cancel = new();
+        private readonly AntdUI.Button _ok = new();
         private readonly ToolTip _tips = new();
 
         /// <summary>窗口 OK 后的结果（只含极速条目；安全/未配置不写配置）。</summary>
@@ -87,28 +88,30 @@ namespace FlyDisk
             public bool HasL2;
             public DiskModeConfig? Existing;
 
-            public Panel Container = new();
-            public Label Disk = new();
-            public Label IdentityLabel = new();
-            public ComboBox Mode = new();
-            public CheckBox Journal = new();
-            public NumericUpDown Window = new();
-            public Label Status = new();
+            public AntdUI.Panel Container = new();
+            public AntdUI.Label Disk = new();
+            public AntdUI.Label IdentityLabel = new();
+            /// <summary>三档下拉（需求 7：安全 / 极速 / 极速·断电保护）</summary>
+            public AntdUI.Select Tier = new();
+            public AntdUI.InputNumber Window = new();
+            public AntdUI.Label Status = new();
         }
 
         public ModeManageForm(DiskConfig config)
         {
             _config = config;
 
-            AutoScaleDimensions = new SizeF(7F, 17F);
-            AutoScaleMode = AutoScaleMode.Font;
+            // 行/按钮都是显式像素布局：按 DPI 缩放，不跟随字体行高。
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             FormBorderStyle = FormBorderStyle.Sizable;
             MinimizeBox = false;
             MaximizeBox = true;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(1000, 600);
-            MinimumSize = new Size(1000, 500);
+            // 860×580：嵌入「模式选择」页时刚好放进内容区（不再出现横向滚动条）
+            ClientSize = new Size(860, 580);
+            MinimumSize = new Size(800, 520);
 
             LoadDisks();
             BuildLayout();
@@ -116,6 +119,7 @@ namespace FlyDisk
             BuildButtons();
             BindStaticText();
             LocalizationManager.Apply(this);
+            UIThemeHelper.ApplyDpiScale(this);
             UpdateBannerColor();
         }
 
@@ -176,29 +180,30 @@ namespace FlyDisk
         private void BuildLayout()
         {
             _banner.Location = new Point(12, 10);
-            _banner.Size = new Size(976, 42);
+            _banner.Size = new Size(836, 44);
             _banner.AutoSize = false;
+            _banner.TextMultiLine = true;
             _banner.TextAlign = ContentAlignment.MiddleLeft;
             _banner.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _banner.Tag = "ui:secondary";
             Controls.Add(_banner);
 
             _header.Location = new Point(12, 58);
-            _header.Size = new Size(976, 24);
+            _header.Size = new Size(836, 24);
             _header.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            ConfigureHeader(_hdrDisk, 8, 200);
-            ConfigureHeader(_hdrIdentity, 212, 230);
-            ConfigureHeader(_hdrMode, 446, 90);
-            ConfigureHeader(_hdrJournal, 540, 80);
-            ConfigureHeader(_hdrWindow, 624, 90);
-            ConfigureHeader(_hdrStatus, 718, 246);
+            ConfigureHeader(_hdrDisk, 14, 160);
+            ConfigureHeader(_hdrIdentity, 182, 168);
+            ConfigureHeader(_hdrMode, 360, 182);
+            ConfigureHeader(_hdrWindow, 550, 84);
+            ConfigureHeader(_hdrStatus, 650, 200);
             _header.Controls.AddRange(new Control[]
             {
-                _hdrDisk, _hdrIdentity, _hdrMode, _hdrJournal, _hdrWindow, _hdrStatus
+                _hdrDisk, _hdrIdentity, _hdrMode, _hdrWindow, _hdrStatus
             });
             Controls.Add(_header);
 
             _rowsPanel.Location = new Point(12, 84);
-            _rowsPanel.Size = new Size(976, 438);
+            _rowsPanel.Size = new Size(836, 418);
             _rowsPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _rowsPanel.AutoScroll = true;
             _rowsPanel.ClientSizeChanged += (s, e) => ResizeRows();
@@ -212,11 +217,13 @@ namespace FlyDisk
             Controls.Add(_rowsPanel);
         }
 
-        private static void ConfigureHeader(Label label, int x, int width)
+        private static void ConfigureHeader(AntdUI.Label label, int x, int width)
         {
             label.Location = new Point(x, 2);
-            label.Size = new Size(width, 20);
+            label.Size = new Size(width, 22);
+            label.AutoSize = false;
             label.TextAlign = ContentAlignment.MiddleLeft;
+            label.Tag = "ui:secondary";
         }
 
         private void BuildRows()
@@ -230,107 +237,127 @@ namespace FlyDisk
 
         private void BuildRow(ModeRow row)
         {
-            row.Container = new Panel
+            row.Container = new AntdUI.Panel
             {
                 Height = RowHeight,
                 Width = RowWidth,
-                Margin = new Padding(0, 0, 0, 4),
+                Margin = new Padding(0, 0, 0, 6),
+                Radius = 10,
+                BorderWidth = 1f,
+                Tag = "ui:card",
             };
 
-            row.Disk = new Label
+            row.Disk = new AntdUI.Label
             {
-                Location = new Point(8, 7),
-                Size = new Size(200, 20),
+                Location = new Point(14, 16),
+                Size = new Size(160, 24),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
+                Tag = "ui:card-title",
                 Text = row.DiskText,
             };
-            row.IdentityLabel = new Label
+            row.IdentityLabel = new AntdUI.Label
             {
-                Location = new Point(212, 7),
-                Size = new Size(230, 20),
+                Location = new Point(182, 16),
+                Size = new Size(170, 24),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
+                Tag = "ui:secondary",
                 Text = row.IdentityText,
             };
-            row.Mode = new ComboBox
+            // 三选一档位（需求 7）：把原来「模式 + 掉电保护勾选框」两个正交控件合成一个下拉
+            row.Tier = new AntdUI.Select
             {
-                Location = new Point(446, 5),
-                Size = new Size(90, 24),
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                FlatStyle = FlatStyle.Flat,
+                Location = new Point(360, 12),
+                Size = new Size(182, 32),
+                Radius = 8,
             };
-            row.Mode.Items.Add(Locale.T("mode.safe"));
-            row.Mode.Items.Add(Locale.T("mode.speed"));
+            FillTierItems(row.Tier);
+            ModeTier currentTier = row.Existing?.ResolveTier() ?? ModeTier.Safe;
+            row.Tier.SelectedIndex = (int)currentTier;
 
-            CacheMode current = row.Existing?.Resolve() ?? CacheMode.Safe;
-            row.Mode.SelectedIndex = current == CacheMode.Speed ? 1 : 0;
-
-            row.Journal = new CheckBox
+            row.Window = new AntdUI.InputNumber
             {
-                Location = new Point(540, 7),
-                Size = new Size(20, 20),
-                CheckAlign = ContentAlignment.MiddleCenter,
-                Checked = row.Existing?.JournalEnabled ?? true,
-                Text = string.Empty,
-            };
-            row.Window = new NumericUpDown
-            {
-                Location = new Point(624, 5),
-                Size = new Size(90, 24),
+                Location = new Point(550, 12),
+                Size = new Size(90, 32),
                 Minimum = CachePolicy.MinDeferredWindowMs,
                 Maximum = CachePolicy.MaxDeferredWindowMs,
                 Increment = 100,
                 Value = Math.Clamp(row.Existing?.DeferredWindowMs ?? DiskModeConfig.DefaultDeferredWindowMs,
                     CachePolicy.MinDeferredWindowMs, CachePolicy.MaxDeferredWindowMs),
             };
-            row.Status = new Label
+            row.Status = new AntdUI.Label
             {
-                Location = new Point(718, 7),
-                Size = new Size(246, 20),
+                Location = new Point(650, 16),
+                Size = new Size(200, 24),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
+                Tag = "ui:secondary",
             };
 
             ApplyRowState(row);
-            row.Mode.SelectedIndexChanged += (s, e) => ApplyRowState(row);
-            row.Journal.CheckedChanged += (s, e) => ApplyRowState(row);
+            row.Tier.SelectedIndexChanged += (s, e) => ApplyRowState(row);
 
             row.Container.Controls.AddRange(new Control[]
             {
-                row.Disk, row.IdentityLabel, row.Mode, row.Journal, row.Window, row.Status
+                row.Disk, row.IdentityLabel, row.Tier, row.Window, row.Status
             });
             _tips.SetToolTip(row.Disk, row.DiskText);
             _tips.SetToolTip(row.IdentityLabel, row.IdentityText);
-            _tips.SetToolTip(row.Journal, Locale.T("mode.col.journal"));
+            _tips.SetToolTip(row.Tier, Locale.T("mode.tier.help"));
             _tips.SetToolTip(row.Window, Locale.T("mode.col.window"));
             _rowsFlow.Controls.Add(row.Container);
         }
 
         private void ApplyRowState(ModeRow row)
         {
-            bool speed = row.Mode.SelectedIndex == 1;
-            row.Journal.Enabled = speed && row.HasL2;
-            if (!row.HasL2) row.Journal.Checked = false;
-            row.Window.Enabled = speed;
+            ModeTier tier = (ModeTier)Math.Max(0, row.Tier.SelectedIndex);
 
-            if (!speed)
+            // 「极速·断电保护」必须该盘有可用 L2：没有就退回「极速」并在状态列说明原因（不静默改值）
+            if (DiskModeConfig.RequiresL2(tier) && !row.HasL2)
+            {
+                tier = ModeTier.Speed;
+                row.Tier.SelectedIndex = (int)tier;
+            }
+
+            row.Window.Enabled = tier != ModeTier.Safe;
+
+            ThemePalette p = ThemeManager.Palette;
+            if (tier == ModeTier.Safe)
             {
                 row.Status.Text = Locale.T("mode.note.safe");
+                row.Status.ForeColor = p.TextSecondary;
             }
             else if (!row.Connected)
             {
                 row.Status.Text = Locale.T("mode.note.offline");
+                row.Status.ForeColor = p.WarningText;
             }
             else if (!row.HasL2)
             {
                 row.Status.Text = Locale.T("mode.note.noL2");
+                row.Status.ForeColor = p.DangerForeground;
+            }
+            else if (tier == ModeTier.SpeedProtected)
+            {
+                row.Status.Text = Locale.T("mode.note.speedProtected");
+                row.Status.ForeColor = p.Accent;
             }
             else
             {
                 row.Status.Text = Locale.T("mode.note.speed");
+                row.Status.ForeColor = p.SuccessText;
             }
             _tips.SetToolTip(row.Status, row.Status.Text);
+        }
+
+        /// <summary>三档下拉的选项（语言切换后要重建）</summary>
+        private static void FillTierItems(AntdUI.Select combo)
+        {
+            combo.Items.Clear();
+            combo.Items.Add(Locale.T("mode.tier.safe"));
+            combo.Items.Add(Locale.T("mode.tier.speed"));
+            combo.Items.Add(Locale.T("mode.tier.speedProtected"));
         }
 
         private int RowWidth => Math.Max(RowWidthMin, _rowsPanel.ClientSize.Width - 4);
@@ -342,7 +369,7 @@ namespace FlyDisk
             {
                 row.Container.Width = width;
                 // 状态列吃掉多出来的宽度；其余列保持可读的最小宽度。
-                int statusWidth = Math.Max(246, width - 726);
+                int statusWidth = Math.Max(180, width - 660);
                 row.Status.Width = statusWidth;
                 _hdrStatus.Width = statusWidth;
             }
@@ -350,33 +377,31 @@ namespace FlyDisk
 
         private void BuildButtons()
         {
-            void Place(Button button, int x, int width)
+            void Place(AntdUI.Button button, int x, int width)
             {
-                button.Location = new Point(x, 536);
-                button.Size = new Size(width, 32);
+                button.Location = new Point(x, 512);
+                button.Size = new Size(width, 36);
                 button.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-                button.UseVisualStyleBackColor = true;
                 Controls.Add(button);
             }
 
-            Place(_allSafe, 12, 100);
-            Place(_allSpeed, 120, 100);
-            Place(_help, 228, 110);
+            Place(_allSafe, 12, 110);
+            Place(_allSpeed, 130, 110);
+            Place(_help, 248, 120);
 
-            _cancel.Location = new Point(778, 536);
-            _cancel.Size = new Size(100, 32);
+            _cancel.Location = new Point(630, 512);
+            _cancel.Size = new Size(100, 36);
             _cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            _cancel.UseVisualStyleBackColor = true;
             Controls.Add(_cancel);
 
-            _ok.Location = new Point(886, 536);
-            _ok.Size = new Size(100, 32);
+            _ok.Location = new Point(740, 512);
+            _ok.Size = new Size(108, 36);
             _ok.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            _ok.UseVisualStyleBackColor = true;
+            _ok.Type = AntdUI.TTypeMini.Primary;
             Controls.Add(_ok);
 
-            _allSafe.Click += (s, e) => SetAllSpeed(false);
-            _allSpeed.Click += (s, e) => SetAllSpeed(true);
+            _allSafe.Click += (s, e) => SetAllTier(ModeTier.Safe);
+            _allSpeed.Click += (s, e) => SetAllTier(ModeTier.Speed);
             _help.Click += (s, e) =>
             {
                 if (!HelpDocument.Open())
@@ -396,11 +421,12 @@ namespace FlyDisk
             AcceptButton = _ok;
         }
 
-        private void SetAllSpeed(bool speed)
+        private void SetAllTier(ModeTier tier)
         {
             foreach (ModeRow row in _modeRows)
             {
-                row.Mode.SelectedIndex = speed ? 1 : 0;
+                // 「极速·断电保护」只对启用 L2 的盘可选，其余保持「极速」
+                row.Tier.SelectedIndex = (int)(DiskModeConfig.RequiresL2(tier) && !row.HasL2 ? ModeTier.Speed : tier);
             }
         }
 
@@ -410,17 +436,19 @@ namespace FlyDisk
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (ModeRow row in _modeRows)
             {
-                if (row.Mode.SelectedIndex != 1) continue;   // 安全 = 不写条目
+                ModeTier tier = (ModeTier)Math.Max(0, row.Tier.SelectedIndex);
+                if (tier == ModeTier.Safe) continue;   // 安全 = 不写条目（默认就是安全）
                 if (!seen.Add(row.Identity)) continue;
 
-                result.Add(new DiskModeConfig
+                var entry = new DiskModeConfig
                 {
                     DiskIdentity = row.Identity,
-                    Mode = "speed",
-                    JournalEnabled = row.HasL2 && row.Journal.Checked,
                     DeferredWindowMs = (int)row.Window.Value,
                     PreheatEnabled = row.Existing?.PreheatEnabled ?? true,
-                });
+                };
+                // 没有 L2 的盘不允许写"断电保护"（下拉已在 ApplyRowState 里挡住，这里再兜一次）
+                entry.ApplyTier(tier == ModeTier.SpeedProtected && row.HasL2 ? ModeTier.SpeedProtected : ModeTier.Speed);
+                result.Add(entry);
             }
             return result;
         }
@@ -432,7 +460,6 @@ namespace FlyDisk
             Bind("mode.col.disk", _hdrDisk);
             Bind("mode.col.identity", _hdrIdentity);
             Bind("mode.col.mode", _hdrMode);
-            Bind("mode.col.journal", _hdrJournal);
             Bind("mode.col.window", _hdrWindow);
             Bind("mode.col.status", _hdrStatus);
             Bind("mode.allSafe", _allSafe);
@@ -458,14 +485,10 @@ namespace FlyDisk
 
             foreach (ModeRow row in _modeRows)
             {
-                int selected = row.Mode.SelectedIndex;
-                row.Mode.BeginUpdate();
-                row.Mode.Items.Clear();
-                row.Mode.Items.Add(Locale.T("mode.safe"));
-                row.Mode.Items.Add(Locale.T("mode.speed"));
-                row.Mode.SelectedIndex = selected < 0 ? 0 : selected;
-                row.Mode.EndUpdate();
-                _tips.SetToolTip(row.Journal, Locale.T("mode.col.journal"));
+                int selected = row.Tier.SelectedIndex;
+                FillTierItems(row.Tier);
+                row.Tier.SelectedIndex = selected < 0 ? 0 : selected;
+                _tips.SetToolTip(row.Tier, Locale.T("mode.tier.help"));
                 _tips.SetToolTip(row.Window, Locale.T("mode.col.window"));
                 ApplyRowState(row);
             }
@@ -479,6 +502,9 @@ namespace FlyDisk
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            // AntdUI 美化：统一给标题/行/按钮上色（原生主题层不碰 AntdUI 控件，见 ThemeManager）。
+            UIThemeHelper.Apply(this);
+            foreach (ModeRow row in _modeRows) ApplyRowState(row);
             UpdateBannerColor();
         }
     }

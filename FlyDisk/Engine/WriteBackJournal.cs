@@ -6,10 +6,9 @@
 // the GNU General Public License as published by the Free Software Foundation,
 // either version 3 of the License, or (at your option) any later version.
 //
-// FlyDisk is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
+// FlyDisk is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+// See the GNU General Public License for more details.
 //
 // You should have received a copy of the GNU General Public License
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
@@ -22,63 +21,173 @@ using FlyDisk.Localization;
 
 namespace FlyDisk.Engine
 {
+    /// <summary>写回日志里的一段连续块（W8.2-1：重放范围用于启动时作废 L1/L2）。</summary>
+    public readonly record struct BlockRange(long FirstBlock, int BlockCount);
+
+    /// <summary>写回日志头（W8.2-1，v2 64 B；v1 仅兼容读取）。</summary>
+    public sealed class JournalHeaderInfo
+    {
+        public string Path { get; set; } = string.Empty;
+        public bool Exists { get; set; }
+        public long Length { get; set; }
+        public bool HeaderValid { get; set; }
+        public int Version { get; set; }
+        public int HeaderSize { get; set; }
+        public int BlockSize { get; set; }
+        public long DiskSize { get; set; }
+        public long IdentityHash { get; set; }
+        public int BytesPerSector { get; set; }
+        public long SessionId { get; set; }
+        public string Error { get; set; } = string.Empty;
+    }
+
+    /// <summary>只读检查结果（不写盘、不改日志）。</summary>
+    public sealed class JournalInspection
+    {
+        public JournalHeaderInfo Header { get; set; } = new();
+        public int RecordCount { get; set; }
+        public int BlockCount { get; set; }
+        public long FirstBlock { get; set; } = -1;
+        public long LastBlock { get; set; } = -1;
+        public bool TailCorrupt { get; set; }
+        public string TailReason { get; set; } = string.Empty;
+        public long ValidLength { get; set; }
+        public List<BlockRange> Ranges { get; set; } = new();
+
+        /// <summary>有需要用户处理的已确认写/损坏尾巴/无法解析的日志（空头不算）。</summary>
+        public bool RequiresAttention =>
+            Header.Exists && (!Header.HeaderValid || RecordCount > 0 || TailCorrupt || Header.Length > Header.HeaderSize);
+    }
+
+    /// <summary>一次重放的结果。</summary>
+    public sealed class JournalReplayResult
+    {
+        public bool Success { get; set; }
+        public int ReplayedBlocks { get; set; }
+        public int RecordCount { get; set; }
+        public long FailedFirstBlock { get; set; } = -1;
+        public long FailedLastBlock { get; set; } = -1;
+        public string Error { get; set; } = string.Empty;
+        public List<BlockRange> Ranges { get; set; } = new();
+    }
+
+    /// <summary>重放日志失败（引擎保留日志，界面据此让用户在再试/忽略/先终止里选择）。</summary>
+    [Serializable]
+    public sealed class JournalReplayException : IOException
+    {
+        public string Path { get; }
+        public JournalReplayResult Result { get; }
+
+        public JournalReplayException(string path, JournalReplayResult result)
+            : base(Locale.T("engine.journal.replayFailed", path,
+                result.FailedFirstBlock, result.FailedLastBlock, result.Error))
+        {
+            Path = path;
+            Result = result;
+        }
+    }
+
+    /// <summary>发现非空日志，但启动前没有用户作出明确选择（fail-closed）。</summary>
+    [Serializable]
+    public sealed class JournalDirectiveRequiredException : InvalidOperationException
+    {
+        public int PendingBlocks { get; }
+
+        public JournalDirectiveRequiredException(int pendingBlocks)
+            : base(Locale.T("engine.journal.directiveRequired", pendingBlocks))
+        {
+            PendingBlocks = pendingBlocks;
+        }
+    }
+
     /// <summary>
     /// W6-3 的写回日志（每盘一个 `wb.journal`，放在该盘 L2 缓存目录里）。
     ///
-    /// **写前日志**：写请求先把"合并后的整块数据"追加到日志并 `Flush(true)`，
-    /// 成功后才放进 <see cref="WriteBackBuffer"/> 并向上层确认。掉电 / 强杀后下次启动
-    /// 先重放日志到源盘，再让 target 开始服务——已确认的写不会因为 RAM 丢失而消失。
+    /// **W8.2-1（v2）**：头由 32 B 扩为 64 B，写入 64 位盘身份散列、磁盘几何（块大小/容量/扇区大小）
+    /// 与可选会话标识；v1 头仅兼容**读取**（不迁移、不静默信任，一律走 T6 强警告）。
+    /// 重放不再是构造 <see cref="CachedPhysicalDisk"/> 的副作用，而是启动链的显式步骤
+    /// （见 <see cref="WriteBackJournal.ReplayFile"/>）。
+    /// L2「清空」永不删除/修改日志；只有重放成功自截断，或用户在 T6 二次强确认后选择忽略才删除。
     ///
     /// 文件布局（小端）：
     /// <code>
-    /// Header (32 B): "FDWB" | version(int32) | blockSize(int32) | diskSize(int64) | headerSize(int32) | reserved(int32)
-    /// Record (24 B + data): firstBlock(int64) | blockCount(int32) | dataLength(int32) | crc32(uint) | reserved(int32)
+    /// Header v2 (64 B): "FDWB" | version=2 | blockSize | diskSize | headerSize=64 |
+    ///                   identityHash(8) | bytesPerSector(4) | reserved(4) | sessionId(8) | reserved(24)
+    /// Header v1 (32 B): "FDWB" | version=1 | blockSize | diskSize | headerSize=32 | reserved(8)
+    /// Record (24 B + data): firstBlock(8) | blockCount(4) | dataLength(4) | crc32(4) | reserved(4)
     /// </code>
-    /// 记录只在**尾部**追加。崩溃留下的半条记录（长度不足 / CRC 不符 / 字段非法）在重放时
-    /// 直接视为日志终点并截掉——已确认的记录都在它之前，且每条记录都是一次完整写请求。
     ///
-    /// 线程前提：只由 <see cref="CachedPhysicalDisk"/> 在 `_ioLock` 内调用（SCSI 工作线程 /
-    /// 写回线程 / Drain 串行），不单独加锁。
+    /// 记录只在**尾部**追加。崩溃留下的半条记录/CRC 不符/字段非法视为日志终点。
     ///
     /// **性能口径（2026-12-07 修正）**：一条记录 = 若干次 Write + **一次** Flush(true)。
-    /// 文件**绝不能**用 `FileOptions.WriteThrough` 打开——那样每个 Write 都是一次同步设备写，
-    /// 1 MiB / 4 KiB 块就是 256 次，实测 4 MB/s 封顶（真机 CDM 掉速的根因）。
+    /// 文件**绝不能**用 `FileOptions.WriteThrough` 打开（实测 4 MB/s 封顶）。
     /// </summary>
     internal sealed class WriteBackJournal : IDisposable
     {
         public const string FileName = "wb.journal";
 
-        private const int HeaderSize = 32;
-        private const int RecordHeaderSize = 24;
-        private const int Version = 1;
+        public const int HeaderSizeV1 = 32;
+        public const int HeaderSizeV2 = 64;
+        public const int HeaderSize = HeaderSizeV2;
+        public const int VersionV1 = 1;
+        public const int VersionV2 = 2;
+        public const int CurrentVersion = VersionV2;
+        internal const int RecordHeaderSize = 24;
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("FDWB");
 
-        /// <summary>单条记录上限（与 SCSI 单条写上限同量级；防止坏头导致一次性分配过大）。</summary>
-        private const int MaxRecordBytes = 256 * 1024 * 1024;
+        /// <summary>单条记录上限（防止坏头导致一次性分配过大）。</summary>
+        /// <summary>W8.2-10（C-3）：单条记录硬上限 8 MiB（超限视为日志终点，防重放超大分配）。</summary>
+        public const int MaxRecordBytes = 8 * 1024 * 1024;
 
         /// <summary>日志文件软上限；超过时先刷源盘、截断日志，再继续追加。</summary>
         public const long MaxJournalBytes = 256L * 1024 * 1024;
 
+        /// <summary>
+        /// 测试用软上限覆盖（默认 0 = 用 <see cref="MaxJournalBytes"/>）。仅内部测试注入，不暴露给用户配置。
+        /// </summary>
+        internal static long SoftLimitOverrideBytes;
+
+        /// <summary>当前生效的日志软上限。</summary>
+        public static long EffectiveMaxJournalBytes
+            => SoftLimitOverrideBytes > 0 ? SoftLimitOverrideBytes : MaxJournalBytes;
+
+        /// <summary>
+        /// 故障注入钩子（默认 null = no-op）：参数为操作名与序号/偏移；测试可抛出 IOException 模拟
+        /// 写到一半失败、fsync 失败、SetLength 失败（W8.2-2）。不暴露给用户配置。
+        /// </summary>
+        internal static Action<string, long>? StreamFaultHook;
+
+        private static void TriggerFault(string operation, long value)
+            => StreamFaultHook?.Invoke(operation, value);
+
         private readonly FileStream _stream;
         private readonly int _blockSize;
         private readonly long _diskSize;
+        private readonly long _identityHash;
+        private readonly int _bytesPerSector;
+        private readonly long _sessionId;
+        private bool _faulted;
+        private bool _disposed;
 
         public WriteBackJournal(string path, int blockSize, long diskSizeBytes)
+            : this(path, blockSize, diskSizeBytes, 0, 0, 0)
+        {
+        }
+
+        public WriteBackJournal(string path, int blockSize, long diskSizeBytes,
+            long identityHash, int bytesPerSector, long sessionId = 0)
         {
             if (blockSize <= 0) throw new ArgumentOutOfRangeException(nameof(blockSize));
             _blockSize = blockSize;
             _diskSize = diskSizeBytes;
+            _identityHash = identityHash;
+            _bytesPerSector = bytesPerSector;
+            _sessionId = sessionId != 0 ? sessionId : DateTime.UtcNow.Ticks;
 
             string? directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
-            // **刻意不用 FileOptions.WriteThrough**（2026-12-07 真机实测）：WriteThrough 是按**单次 Write 调用**
-            // 生效的，而 Append 是一条记录里**每个块各调一次** Write。于是 4 KiB 块下一条 1 MiB 记录
-            // = 256 次同步设备写，实测单条 250 ms（4.0 MB/s），把整条写路径的吞吐钉死在 ~4 MB/s ——
-            // 真机 CDM 的 SEQ 写 3.3 MB/s、4K 写 1.0 MB/s 正是这个上限。
-            // 耐久性由记录末尾的 Flush(true)（= FlushFileBuffers）保证：它同时落数据与文件长度，
-            // 而且我们**只在它返回之后**才向 SCSI 确认。不开 WriteThrough 不放宽任何语义，
-            // 只是把"每 4 KiB 落一次盘"还原成"一条记录落一次盘"。实测同一条 1 MiB 记录 3.2 ms（310 MB/s）。
+            // **刻意不用 FileOptions.WriteThrough**（2026-12-07 真机实测）。耐久性由 Append 末尾的 Flush(true) 保证。
             _stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096,
                 FileOptions.None);
             try
@@ -93,7 +202,17 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>当前文件长度（字节）。</summary>
-        public long Length => _stream.Length;
+        public long Length
+        {
+            get
+            {
+                if (_faulted) throw new IOException(Locale.T("engine.journal.faulted"));
+                return _stream.Length;
+            }
+        }
+
+        /// <summary>当前头长度（v2 固定 64 B；打开旧 v1 空日志会先升级为 v2）。</summary>
+        public int CurrentHeaderSize => HeaderSizeV2;
 
         /// <summary>路径（诊断用）。</summary>
         public string FilePath => _stream.Name;
@@ -101,51 +220,331 @@ namespace FlyDisk.Engine
         private void OpenOrCreateHeader()
         {
             long length = _stream.Length;
-            if (length < HeaderSize)
+            if (length < HeaderSizeV1)
             {
-                // 新建 / 创建到一半就断电：写一份干净的空日志头。
+                // 新建 / 创建到一半就断电：没有完整头，也不可能有记录，直接写一份干净 v2 空头。
                 _stream.SetLength(0);
                 WriteHeader();
                 return;
             }
 
-            _stream.Position = 0;
-            byte[] header = new byte[HeaderSize];
-            ReadExactly(header, 0, HeaderSize);
-            if (!HeaderMatches(header))
+            var header = new JournalHeaderInfo { Path = _stream.Name, Exists = true, Length = length };
+            if (!TryParseHeader(_stream, length, header, out int headerSize))
+                throw new InvalidDataException(Locale.T("engine.journal.badHeader", _stream.Name));
+
+            bool geometryMatch = header.BlockSize == _blockSize && header.DiskSize == _diskSize;
+            if (header.Version == VersionV1)
+            {
+                if (!geometryMatch)
+                    throw new InvalidDataException(Locale.T("engine.journal.badHeader", _stream.Name));
+                if (length == headerSize)
+                {
+                    // 空 v1 头：没有数据需要保护，直接升级为 v2 头。
+                    _stream.SetLength(0);
+                    WriteHeader();
+                    return;
+                }
+                // 非空 v1 日志必须先经启动链的 T6 处理（重放或明确忽略），不能在追加构造器里静默续写。
+                throw new InvalidDataException(Locale.T("engine.journal.badHeader", _stream.Name));
+            }
+
+            bool identityMatch = header.IdentityHash == _identityHash &&
+                                 (_bytesPerSector <= 0 || header.BytesPerSector == _bytesPerSector);
+            if (length == headerSize)
+            {
+                if (!geometryMatch || !identityMatch)
+                {
+                    // 空日志头（无记录）：重写为当前盘/几何的 v2 头是安全的。
+                    _stream.SetLength(0);
+                    WriteHeader();
+                    return;
+                }
+            }
+            else if (!geometryMatch || !identityMatch)
             {
                 throw new InvalidDataException(Locale.T("engine.journal.badHeader", _stream.Name));
             }
 
-            _stream.Position = _stream.Length;
-        }
-
-        private bool HeaderMatches(byte[] header)
-        {
-            for (int i = 0; i < Magic.Length; i++)
-            {
-                if (header[i] != Magic[i]) return false;
-            }
-            int version = BitConverter.ToInt32(header, 4);
-            int blockSize = BitConverter.ToInt32(header, 8);
-            long diskSize = BitConverter.ToInt64(header, 12);
-            int headerSize = BitConverter.ToInt32(header, 20);
-            return version == Version && blockSize == _blockSize && diskSize == _diskSize && headerSize == HeaderSize;
+            _stream.Position = length;
         }
 
         private void WriteHeader()
         {
-            byte[] header = new byte[HeaderSize];
-            Array.Copy(Magic, header, Magic.Length);
-            BitConverter.TryWriteBytes(header.AsSpan(4, 4), Version);
-            BitConverter.TryWriteBytes(header.AsSpan(8, 4), _blockSize);
-            BitConverter.TryWriteBytes(header.AsSpan(12, 8), _diskSize);
-            BitConverter.TryWriteBytes(header.AsSpan(20, 4), HeaderSize);
-            _stream.Position = 0;
-            _stream.Write(header, 0, header.Length);
-            _stream.SetLength(HeaderSize);
-            _stream.Position = HeaderSize;
+            WriteHeaderBytes(_stream, _blockSize, _diskSize, _identityHash, _bytesPerSector, _sessionId);
+            _stream.SetLength(HeaderSizeV2);
+            _stream.Position = HeaderSizeV2;
             _stream.Flush(true);
+        }
+
+        internal static void WriteHeaderBytes(Stream stream, int blockSize, long diskSize,
+            long identityHash, int bytesPerSector, long sessionId)
+        {
+            byte[] header = new byte[HeaderSizeV2];
+            Array.Copy(Magic, header, Magic.Length);
+            BitConverter.TryWriteBytes(header.AsSpan(4, 4), VersionV2);
+            BitConverter.TryWriteBytes(header.AsSpan(8, 4), blockSize);
+            BitConverter.TryWriteBytes(header.AsSpan(12, 8), diskSize);
+            BitConverter.TryWriteBytes(header.AsSpan(20, 4), HeaderSizeV2);
+            BitConverter.TryWriteBytes(header.AsSpan(24, 8), identityHash);
+            BitConverter.TryWriteBytes(header.AsSpan(32, 4), bytesPerSector);
+            BitConverter.TryWriteBytes(header.AsSpan(40, 8), sessionId != 0 ? sessionId : DateTime.UtcNow.Ticks);
+            stream.Position = 0;
+            stream.Write(header, 0, header.Length);
+        }
+
+        /// <summary>只读解析日志头与记录（不修改文件；失败/尾巴只作为检查结果返回）。</summary>
+        public static JournalInspection Inspect(string path)
+        {
+            var result = new JournalInspection();
+            var header = new JournalHeaderInfo { Path = path };
+            result.Header = header;
+            try
+            {
+                if (!File.Exists(path)) return result;
+                header.Exists = true;
+
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                header.Length = fs.Length;
+                if (!TryParseHeader(fs, fs.Length, header, out int headerSize))
+                {
+                    result.TailCorrupt = true;
+                    result.TailReason = string.IsNullOrEmpty(header.Error) ? "bad-header" : header.Error;
+                    result.ValidLength = 0;
+                    return result;
+                }
+                header.HeaderValid = true;
+                result.ValidLength = headerSize;
+
+                long pos = headerSize;
+                long total = fs.Length;
+                long capacityBlocks = (header.DiskSize + header.BlockSize - 1) / header.BlockSize;
+                byte[] recordHeader = new byte[RecordHeaderSize];
+                byte[] buffer = new byte[64 * 1024];
+
+                while (pos + RecordHeaderSize <= total)
+                {
+                    long recordStart = pos;
+                    fs.Position = pos;
+                    if (!ReadExactly(fs, recordHeader, 0, RecordHeaderSize))
+                    {
+                        result.TailCorrupt = true;
+                        result.TailReason = "truncated-record";
+                        break;
+                    }
+
+                    long firstBlock = BitConverter.ToInt64(recordHeader, 0);
+                    int blockCount = BitConverter.ToInt32(recordHeader, 8);
+                    int dataLength = BitConverter.ToInt32(recordHeader, 12);
+                    uint expectedCrc = BitConverter.ToUInt32(recordHeader, 16);
+
+                    if (firstBlock < 0 || blockCount <= 0 || dataLength <= 0 ||
+                        dataLength != (long)blockCount * header.BlockSize ||
+                        dataLength > MaxRecordBytes ||
+                        firstBlock + blockCount > capacityBlocks)
+                    {
+                        result.TailCorrupt = true;
+                        result.TailReason = "bad-record-header";
+                        break;
+                    }
+                    if (recordStart + RecordHeaderSize + (long)dataLength > total)
+                    {
+                        result.TailCorrupt = true;
+                        result.TailReason = "truncated-record";
+                        break;
+                    }
+
+                    uint crc = Crc32.Start();
+                    crc = Crc32.Update(crc, recordHeader, 0, 16);
+                    long remaining = dataLength;
+                    bool readOk = true;
+                    while (remaining > 0)
+                    {
+                        int want = (int)Math.Min(buffer.Length, remaining);
+                        int n = fs.Read(buffer, 0, want);
+                        if (n != want)
+                        {
+                            readOk = false;
+                            break;
+                        }
+                        crc = Crc32.Update(crc, buffer, 0, n);
+                        remaining -= n;
+                    }
+                    if (!readOk)
+                    {
+                        result.TailCorrupt = true;
+                        result.TailReason = "truncated-record";
+                        break;
+                    }
+                    crc = Crc32.Finish(crc);
+                    if (crc != expectedCrc)
+                    {
+                        result.TailCorrupt = true;
+                        result.TailReason = "crc-mismatch";
+                        break;
+                    }
+
+                    result.RecordCount++;
+                    result.BlockCount += blockCount;
+                    if (result.FirstBlock < 0) result.FirstBlock = firstBlock;
+                    result.LastBlock = firstBlock + blockCount - 1;
+                    result.Ranges.Add(new BlockRange(firstBlock, blockCount));
+                    pos = recordStart + RecordHeaderSize + (long)dataLength;
+                    result.ValidLength = pos;
+                }
+
+                if (pos < total && !result.TailCorrupt)
+                {
+                    result.TailCorrupt = true;
+                    result.TailReason = "truncated-record";
+                }
+            }
+            catch (Exception ex)
+            {
+                header.Error = ex.Message;
+                result.TailCorrupt = true;
+                result.TailReason = "read-error";
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// 独立重放入口（启动链显式调用，不依赖本次模式/是否启用 L2）：
+        /// 校验头与几何/身份后，把有效记录按顺序写到源盘；全部成功后才截回文件头（v1 头同时升级为 v2）。
+        /// 源写失败返回失败结果（含失败块号区间）且**不截断**；重试是幂等的。
+        /// </summary>
+        public static JournalReplayResult ReplayFile(string path, IBlockSource source,
+            long expectedIdentityHash, int expectedBytesPerSector, Action<long, int>? invalidateCache = null)
+        {
+            var result = new JournalReplayResult();
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    result.Error = Locale.T("engine.journal.badHeader", path);
+                    return result;
+                }
+
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                var header = new JournalHeaderInfo { Path = path, Exists = true, Length = fs.Length };
+                if (!TryParseHeader(fs, fs.Length, header, out int headerSize))
+                {
+                    result.Error = Locale.T("engine.journal.badHeader", path);
+                    return result;
+                }
+                if (header.DiskSize != source.SizeBytes || header.BlockSize <= 0)
+                {
+                    result.Error = Locale.T("engine.journal.badHeader", path);
+                    return result;
+                }
+                if (expectedBytesPerSector > 0 && source.BytesPerSector != expectedBytesPerSector)
+                {
+                    result.Error = Locale.T("engine.journal.badHeader", path);
+                    return result;
+                }
+                if (header.Version == VersionV2)
+                {
+                    if (expectedIdentityHash != 0 && header.IdentityHash != expectedIdentityHash)
+                    {
+                        result.Error = Locale.T("engine.journal.badHeader", path);
+                        return result;
+                    }
+                    if (expectedBytesPerSector > 0 && header.BytesPerSector != expectedBytesPerSector)
+                    {
+                        result.Error = Locale.T("engine.journal.badHeader", path);
+                        return result;
+                    }
+                }
+                else if (header.Version != VersionV1)
+                {
+                    result.Error = Locale.T("engine.journal.badHeader", path);
+                    return result;
+                }
+
+                long pos = headerSize;
+                long total = fs.Length;
+                long capacityBlocks = (header.DiskSize + header.BlockSize - 1) / header.BlockSize;
+                byte[] recordHeader = new byte[RecordHeaderSize];
+
+                while (pos + RecordHeaderSize <= total)
+                {
+                    long recordStart = pos;
+                    fs.Position = pos;
+                    if (!ReadExactly(fs, recordHeader, 0, RecordHeaderSize)) break;
+
+                    long firstBlock = BitConverter.ToInt64(recordHeader, 0);
+                    int blockCount = BitConverter.ToInt32(recordHeader, 8);
+                    int dataLength = BitConverter.ToInt32(recordHeader, 12);
+                    uint expectedCrc = BitConverter.ToUInt32(recordHeader, 16);
+
+                    if (firstBlock < 0 || blockCount <= 0 || dataLength <= 0 ||
+                        dataLength != (long)blockCount * header.BlockSize ||
+                        dataLength > MaxRecordBytes ||
+                        firstBlock + blockCount > capacityBlocks)
+                    {
+                        break;
+                    }
+                    if (recordStart + RecordHeaderSize + (long)dataLength > total) break;
+
+                    byte[] data = new byte[dataLength];
+                    if (!ReadExactly(fs, data, 0, dataLength)) break;
+
+                    uint crc = Crc32.Start();
+                    crc = Crc32.Update(crc, recordHeader, 0, 16);
+                    crc = Crc32.Update(crc, data, 0, data.Length);
+                    crc = Crc32.Finish(crc);
+                    if (crc != expectedCrc) break;
+
+                    try
+                    {
+                        for (int i = 0; i < blockCount; i++)
+                        {
+                            long blockIndex = firstBlock + i;
+                            long offset = blockIndex * (long)header.BlockSize;
+                            int valid = (int)Math.Min(header.BlockSize, source.SizeBytes - offset);
+                            if (valid <= 0) continue;
+                            source.Write(offset, data, i * header.BlockSize, valid);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Success = false;
+                        result.FailedFirstBlock = firstBlock;
+                        result.FailedLastBlock = firstBlock + blockCount - 1;
+                        result.Error = ex.Message;
+                        return result;
+                    }
+
+                    invalidateCache?.Invoke(firstBlock, blockCount);
+                    result.RecordCount++;
+                    result.ReplayedBlocks += blockCount;
+                    result.Ranges.Add(new BlockRange(firstBlock, blockCount));
+                    pos = recordStart + RecordHeaderSize + (long)dataLength;
+                }
+
+                // 有效记录已全部写进源盘（尾部坏记录/半条丢弃）。重放成功后自截断；v1 升级为 v2 头。
+                if (header.Version == VersionV1)
+                {
+                    WriteHeaderBytes(fs, header.BlockSize, header.DiskSize,
+                        expectedIdentityHash, expectedBytesPerSector, header.SessionId);
+                    fs.SetLength(HeaderSizeV2);
+                    fs.Position = HeaderSizeV2;
+                }
+                else
+                {
+                    fs.SetLength(headerSize);
+                    fs.Position = headerSize;
+                }
+                fs.Flush(true);
+                result.Success = true;
+                return result;
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.Error = ex.Message;
+                return result;
+            }
         }
 
         /// <summary>
@@ -154,11 +553,12 @@ namespace FlyDisk.Engine
         /// </summary>
         public void Append(IReadOnlyList<(long BlockIndex, byte[] Data)> blocks)
         {
+            if (_faulted) throw new IOException(Locale.T("engine.journal.faulted"));
             if (blocks.Count == 0) return;
             if (blocks.Count > int.MaxValue / Math.Max(1, _blockSize)) throw new IOException("写回日志记录过大");
 
             long dataLength = (long)blocks.Count * _blockSize;
-            if (dataLength > MaxRecordBytes) throw new IOException("写回日志单条记录超过 256 MiB");
+            if (dataLength > MaxRecordBytes) throw new IOException("写回日志单条记录超过 8 MiB");
 
             long firstBlock = blocks[0].BlockIndex;
             for (int i = 0; i < blocks.Count; i++)
@@ -174,8 +574,7 @@ namespace FlyDisk.Engine
             BitConverter.TryWriteBytes(header.AsSpan(8, 4), blocks.Count);
             BitConverter.TryWriteBytes(header.AsSpan(12, 4), (int)dataLength);
 
-            // CRC 覆盖“块号 + 块数 + 数据长度”和整块数据：只校验数据的话，块号被翻转
-            // 仍会通过，重放就会把好数据写到错误的块上。
+            // CRC 覆盖“块号 + 块数 + 数据长度”和整块数据。
             uint crc = Crc32.Start();
             crc = Crc32.Update(crc, header, 0, 16);
             foreach ((long _, byte[] data) in blocks)
@@ -185,109 +584,153 @@ namespace FlyDisk.Engine
             crc = Crc32.Finish(crc);
             BitConverter.TryWriteBytes(header.AsSpan(16, 4), crc);
 
-            _stream.Position = _stream.Length;
-            _stream.Write(header, 0, header.Length);
-            foreach ((long _, byte[] data) in blocks)
-            {
-                _stream.Write(data, 0, data.Length);
-            }
-            // 写前日志必须真正落盘后才能向上层确认。Flush(true) 会把这个文件的全部缓冲（含刚写入的整条记录）
-            // 连同文件长度一起落到设备；**确认在它返回之后**，所以掉电语义与"每条记录一次 fsync"完全一致。
-            _stream.Flush(true);
-        }
-
-        /// <summary>
-        /// 重放日志：把每条记录写到源盘，并让调用方作废对应的缓存块（L1/L2 可能还是旧值）。
-        /// 返回重放的块数。重放成功后把日志截回只有文件头——调用前源盘写入必须已成功。
-        /// </summary>
-        public int Replay(IBlockSource source, Action<long, int> invalidateCache)
-        {
-            if (source.SizeBytes != _diskSize)
-                throw new InvalidDataException(Locale.T("engine.journal.badHeader", _stream.Name));
-
-            _stream.Position = HeaderSize;
-            long length = _stream.Length;
-            int replayedBlocks = 0;
-
-            while (_stream.Position + RecordHeaderSize <= length)
-            {
-                long recordStart = _stream.Position;
-                byte[] header = new byte[RecordHeaderSize];
-                if (!TryReadExactly(header, 0, RecordHeaderSize)) break;
-
-                long firstBlock = BitConverter.ToInt64(header, 0);
-                int blockCount = BitConverter.ToInt32(header, 8);
-                int dataLength = BitConverter.ToInt32(header, 12);
-                uint expectedCrc = BitConverter.ToUInt32(header, 16);
-
-                if (firstBlock < 0 || blockCount <= 0 || dataLength <= 0 ||
-                    dataLength != (long)blockCount * _blockSize || dataLength > MaxRecordBytes)
-                {
-                    break;   // 坏头 = 日志终点
-                }
-                if (recordStart + RecordHeaderSize + dataLength > length) break;   // 半条记录
-
-                byte[] data = new byte[dataLength];
-                if (!TryReadExactly(data, 0, dataLength)) break;
-
-                uint crc = Crc32.Start();
-                crc = Crc32.Update(crc, header, 0, 16);
-                crc = Crc32.Update(crc, data, 0, data.Length);
-                crc = Crc32.Finish(crc);
-                if (crc != expectedCrc) break;   // CRC 不符 = 日志终点
-
-                for (int i = 0; i < blockCount; i++)
-                {
-                    long blockIndex = firstBlock + i;
-                    long offset = blockIndex * (long)_blockSize;
-                    if (offset < 0 || offset >= source.SizeBytes) continue;
-                    int valid = (int)Math.Min(_blockSize, source.SizeBytes - offset);
-                    if (valid <= 0) continue;
-                    source.Write(offset, data, i * _blockSize, valid);
-                }
-
-                invalidateCache(firstBlock, blockCount);
-                replayedBlocks += blockCount;
-            }
-
-            // 有效记录已全部写到源盘：日志可以整体清空（含崩溃留下的半条尾巴）。
-            // 若在“写源盘之后、截断之前”再次崩溃，下次重放同一批块是幂等的。
-            if (_stream.Length != HeaderSize)
-            {
-                _stream.SetLength(HeaderSize);
-                _stream.Flush(true);
-            }
-            _stream.Position = _stream.Length;
-            return replayedBlocks;
-        }
-
-        /// <summary>清空日志（源盘已全部落盘后调用）。失败只记录，不影响已落盘的数据。</summary>
-        public void Reset()
-        {
+            long recordStart = _stream.Length;
             try
             {
-                _stream.SetLength(HeaderSize);
-                _stream.Position = HeaderSize;
+                TriggerFault("append-write", 0);
+                _stream.Position = recordStart;
+                _stream.Write(header, 0, header.Length);
+                long writeIndex = 1;
+                foreach ((long _, byte[] data) in blocks)
+                {
+                    TriggerFault("append-write", writeIndex++);
+                    _stream.Write(data, 0, data.Length);
+                }
+                TriggerFault("append-flush", 0);
                 _stream.Flush(true);
+            }
+            catch
+            {
+                // W8.2-2（A-5）：只截掉这一次写入的半条记录，保留此前所有已确认记录。
+                // 截断本身失败 ⇒ 关闭流、保留文件、置故障态（后续新写全部拒绝），旧写仍可恢复。
+                try
+                {
+                    TriggerFault("append-setlength", recordStart);
+                    _stream.SetLength(recordStart);
+                    _stream.Position = recordStart;
+                    TriggerFault("append-truncate-flush", recordStart);
+                    _stream.Flush(true);
+                }
+                catch (Exception truncError)
+                {
+                    _faulted = true;
+                    LogService.DebugFile($"写回日志截断失败（保留文件，拒绝新写）：{truncError.Message}");
+                    try { _stream.Dispose(); } catch { /* 已故障 */ }
+                }
+                throw;
+            }
+        }
+
+        /// <summary>清空日志（源盘已全部落盘后调用）。返回 false 时 <paramref name="error"/> 给出原因。</summary>
+        public bool Reset(out string error)
+        {
+            error = string.Empty;
+            if (_faulted || _disposed)
+            {
+                error = Locale.T("engine.journal.faulted");
+                return false;
+            }
+            try
+            {
+                TriggerFault("reset-setlength", 0);
+                _stream.SetLength(HeaderSizeV2);
+                _stream.Position = HeaderSizeV2;
+                TriggerFault("reset-flush", 0);
+                _stream.Flush(true);
+                return true;
             }
             catch (Exception ex)
             {
-                LogService.DebugFile($"写回日志截断失败（下次启动会重放；数据已落盘）：{ex.Message}");
+                error = ex.Message;
+                _faulted = true;
+                LogService.DebugFile($"写回日志截断失败（下次启动会重放；旧日志保留可恢复）：{ex.Message}");
+                try { _stream.Dispose(); } catch { /* 已故障 */ }
+                return false;
             }
         }
 
-        private void ReadExactly(byte[] buffer, int offset, int count)
+        /// <summary>兼容旧调用：忽略失败原因（需要检查失败请用 <see cref="Reset(out string)"/>）。</summary>
+        public bool Reset() => Reset(out _);
+
+        private static bool TryParseHeader(Stream stream, long length, JournalHeaderInfo header, out int headerSize)
         {
-            if (!TryReadExactly(buffer, offset, count))
-                throw new EndOfStreamException(Locale.T("engine.journal.badHeader", _stream.Name));
+            headerSize = 0;
+            if (length < HeaderSizeV1)
+            {
+                header.Error = "short-header";
+                return false;
+            }
+            stream.Position = 0;
+            byte[] first = new byte[HeaderSizeV1];
+            if (!ReadExactly(stream, first, 0, HeaderSizeV1))
+            {
+                header.Error = "short-header";
+                return false;
+            }
+            for (int i = 0; i < Magic.Length; i++)
+            {
+                if (first[i] != Magic[i])
+                {
+                    header.Error = "bad-magic";
+                    return false;
+                }
+            }
+
+            int version = BitConverter.ToInt32(first, 4);
+            int headerSizeField = BitConverter.ToInt32(first, 20);
+            if (version == VersionV1 && headerSizeField == HeaderSizeV1)
+            {
+                header.Version = VersionV1;
+                header.HeaderSize = HeaderSizeV1;
+                header.BlockSize = BitConverter.ToInt32(first, 8);
+                header.DiskSize = BitConverter.ToInt64(first, 12);
+                header.IdentityHash = 0;
+                header.BytesPerSector = 0;
+                header.SessionId = 0;
+                headerSize = HeaderSizeV1;
+            }
+            else if (version == VersionV2 && headerSizeField == HeaderSizeV2)
+            {
+                if (length < HeaderSizeV2)
+                {
+                    header.Error = "short-header";
+                    return false;
+                }
+                byte[] rest = new byte[HeaderSizeV2 - HeaderSizeV1];
+                if (!ReadExactly(stream, rest, 0, rest.Length))
+                {
+                    header.Error = "short-header";
+                    return false;
+                }
+                header.Version = VersionV2;
+                header.HeaderSize = HeaderSizeV2;
+                header.BlockSize = BitConverter.ToInt32(first, 8);
+                header.DiskSize = BitConverter.ToInt64(first, 12);
+                header.IdentityHash = BitConverter.ToInt64(first, 24);
+                header.BytesPerSector = BitConverter.ToInt32(rest, 0);
+                header.SessionId = BitConverter.ToInt64(rest, 8);
+                headerSize = HeaderSizeV2;
+            }
+            else
+            {
+                header.Error = "bad-version";
+                return false;
+            }
+
+            if (header.BlockSize <= 0 || header.DiskSize <= 0)
+            {
+                header.Error = "bad-geometry";
+                return false;
+            }
+            return true;
         }
 
-        private bool TryReadExactly(byte[] buffer, int offset, int count)
+        private static bool ReadExactly(Stream stream, byte[] buffer, int offset, int count)
         {
             int read = 0;
             while (read < count)
             {
-                int n = _stream.Read(buffer, offset + read, count - read);
+                int n = stream.Read(buffer, offset + read, count - read);
                 if (n <= 0) return false;
                 read += n;
             }
@@ -296,6 +739,7 @@ namespace FlyDisk.Engine
 
         public void Dispose()
         {
+            _disposed = true;
             _stream.Dispose();
         }
 

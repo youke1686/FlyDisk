@@ -113,6 +113,67 @@ namespace FlyDisk.Engine
             return false;
         }
 
+        /// <summary>
+        /// 读**整页** SMART 数据（512 字节，ATA SMART READ DATA 的原始结构），供展示用
+        /// （主页温度卡片、快捷工具里的 SMART 信息窗口）。通路与 <see cref="TryRead"/> 完全一致：
+        /// ATA PASS-THROUGH → SCSI ATA PASS-THROUGH(16) → (12)；**失败返回 false，不抛异常、不重试**。
+        ///
+        /// 与 <see cref="TryRead"/> 分开的原因：那条路只认 0xF1/0xF2/0x0C 三个计数，是 L2 账本可信判据的一部分，
+        /// 不能为了展示去动它；这里只多返回原始页，解析在 <see cref="SmartInfoReader"/> 里做。
+        /// </summary>
+        public static bool TryReadSmartPage(SafeFileHandle handle, out byte[] page, string context = "")
+        {
+            page = Array.Empty<byte>();
+            if (handle == null || handle.IsInvalid || handle.IsClosed) return false;
+
+            string tag = string.IsNullOrWhiteSpace(context) ? "SmartPage" : $"SmartPage[{context}]";
+            byte[] data = new byte[SmartDataBytes];
+
+            bool ok = TryAtaPassThrough(handle, data, out string ataDetail);
+            if (ok && LooksLikeSmartPage(data))
+            {
+                LogService.DebugFile($"{tag} ATA: {ataDetail} (ok)");
+                page = data;
+                return true;
+            }
+            LogService.DebugFile($"{tag} ATA: {ataDetail}");
+            Array.Clear(data, 0, data.Length);
+
+            ok = TryScsiAtaPassThrough(handle, data, cdb16: true, out string scsi16Detail);
+            if (ok && LooksLikeSmartPage(data))
+            {
+                LogService.DebugFile($"{tag} SCSI16: {scsi16Detail} (ok)");
+                page = data;
+                return true;
+            }
+            LogService.DebugFile($"{tag} SCSI16: {scsi16Detail}");
+            Array.Clear(data, 0, data.Length);
+
+            ok = TryScsiAtaPassThrough(handle, data, cdb16: false, out string scsi12Detail);
+            if (ok && LooksLikeSmartPage(data))
+            {
+                LogService.DebugFile($"{tag} SCSI12: {scsi12Detail} (ok)");
+                page = data;
+                return true;
+            }
+            LogService.DebugFile($"{tag} SCSI12: {scsi12Detail}");
+            return false;
+        }
+
+        /// <summary>
+        /// 这一页是否真有 SMART 属性：标准布局是 2 字节版本 + 30 条 12 字节属性（到第 361 字节）。
+        /// 桥/盘不支持时数据区通常全零，必须排除掉，否则会显示一张"没有属性"的空表。
+        /// </summary>
+        private static bool LooksLikeSmartPage(byte[] page)
+        {
+            if (page.Length < 362) return false;
+            for (int i = 2; i < 362; i += 12)
+            {
+                if (page[i] != 0) return true;
+            }
+            return false;
+        }
+
         private static void LogParsed(string tag, string method, SmartCounterSnapshot snapshot)
         {
             LogService.DebugFile(
