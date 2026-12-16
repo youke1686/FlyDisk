@@ -65,6 +65,22 @@ namespace FlyDisk
         [STAThread]
         static void Main()
         {
+            // 顶层兜底：覆盖异常事件注册之前、以及 Application.Run 之外抛出的异常。
+            // 绝不能让启动阶段（尤其 UI 初始化）的异常静默带走进程——本程序会接管整块物理盘，
+            // 用户至少需要一份 crash.log / debug-security.log 和一条明确的错误提示。
+            try
+            {
+                Run();
+            }
+            catch (Exception ex)
+            {
+                Environment.ExitCode = 1;
+                ReportCrash(ex);
+            }
+        }
+
+        private static void Run()
+        {
             // 高 DPI：**必须在创建任何窗口之前**。PerMonitorV2 才能让窗口在 100%→200% 的
             // 不同缩放显示器之间移动时逐屏重排；SystemAware 会被系统位图拉伸，字必然发虚/被裁。
             // csproj 的 <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode> 会让下面的
@@ -90,19 +106,20 @@ namespace FlyDisk
 
             ApplicationConfiguration.Initialize();
 
+            // 兜底：本程序占着用户的整块盘（脱机 + 独占），一旦有未捕获异常带着进程死掉，
+            // 那块盘就留在"看不见"的状态里。所以要把异常留痕并明确告知恢复路径，而不是静默退出。
+            // **必须在 UIThemeHelper.Initialize() 之前**：WinForms 规定线程上一旦创建过窗口句柄，
+            // 就不能再改异常模式；而 UIThemeHelper 的全局字体/AntdUI 初始化在部分机器上会提前建出
+            // 窗口句柄（2026-12-17 实测本机必现，导致 SetUnhandledExceptionMode 在启动阶段抛异常）。
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => ReportCrash(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => ReportCrash(e.ExceptionObject as Exception);
+
             // AntdUI 美化副本的全局外观：默认字体 + AntdUI 深浅色 / 字体。
             // **必须在任何窗体/控件创建之前**（WarningForm 也在后面才建）。
             // 注意：这里只走 AntdUI.Config.IsDark，不调用 Application.SetColorMode，
             // 否则原生控件颜色会和 AntdUI 主题打架（见 UIThemeHelper.cs）。
             UIThemeHelper.Initialize();
-
-            // 兜底：本程序占着用户的整块盘（脱机 + 独占），一旦有未捕获异常带着进程死掉，
-            // 那块盘就留在"看不见"的状态里。所以要把异常留痕并明确告知恢复路径，而不是静默退出。
-            // **必须早于任何控件创建**：WinForms 规定线程上一旦创建过控件，就不能再改异常模式
-            // （首次启动的 WarningForm 会创建控件）。
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += (s, e) => ReportCrash(e.Exception);
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => ReportCrash(e.ExceptionObject as Exception);
 
             // 启动版权/授权声明（GPL 建议交互式程序启动时给出提示；本程序不弹窗，改为写诊断日志，
             // 见 THIRD-PARTY-NOTICES.md 第六节）。放在最前，保证每次运行开头都有一份、且不依赖后续初始化是否成功。
@@ -273,6 +290,14 @@ namespace FlyDisk
             string text = ex?.ToString() ?? "未知异常";
             try
             {
+                LogService.DebugFile($"崩溃：{text}");
+            }
+            catch
+            {
+                // LogService 内部已吞异常；这里再兜一层，保证崩溃报告本身不二次抛
+            }
+            try
+            {
                 Directory.CreateDirectory(ServiceConstants.DataDirectory);
                 File.AppendAllText(Path.Combine(ServiceConstants.DataDirectory, "crash.log"),
                     $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {text}{Environment.NewLine}{Environment.NewLine}");
@@ -282,11 +307,18 @@ namespace FlyDisk
                 // 写不进崩溃日志也不能再抛（此时已经在异常处理里）
             }
 
-            MessageBox.Show(
-                Locale.T("crash.body",
-                    Path.Combine(ServiceConstants.DataDirectory, "crash.log"),
-                    ex?.Message ?? string.Empty),
-                Locale.T("crash.title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            try
+            {
+                MessageBox.Show(
+                    Locale.T("crash.body",
+                        Path.Combine(ServiceConstants.DataDirectory, "crash.log"),
+                        ex?.Message ?? string.Empty),
+                    Locale.T("crash.title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch
+            {
+                // 连 MessageBox 都弹不出来时也不能再抛（此时已经在异常处理里）
+            }
         }
     }
 }

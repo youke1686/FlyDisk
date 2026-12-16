@@ -12,11 +12,12 @@
 **从工作区根目录（`D:\机械增压`）开新窗口**：先读 `D:\机械增压\AGENTS.md`（工作区地图与读取边界），再回到本文件。
 **禁止递归扫描** `bin/`、`obj/`、`.vs/`、`docs/测试报告/`：前三个是生成物，最后一个是本机基准原始输出（已 git 忽略）。
 
-**当前状态（2026-12-16 更新）**
+**当前状态（2026-12-17 更新）**
 
 - 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；**0.9.0-beta 已发布到 `hdd`（HDD-Supercharger）**：`main` 与 `feature/dual-mode` 已同步，tag `v0.9.0-beta`，发布包两套：`FlyDisk-v0.9.0-beta-win-x64.zip`（自包含）与 `FlyDisk-v0.9.0-beta-win-x64-lite.zip`（框架依赖，需 .NET 10 Desktop Runtime x64）。`origin` 未同步：`origin/feature/dual-mode` 仍在 `2451ca1`，`origin/main` 仍为 `0590664`；旧发布 tag `v0.2.0-beta` = `0247aab`。
 - **0.9.0-beta 文档面（2026-12-16）**：README / README_en 重写并换新跑分截图，新增 `docs/教程_5分钟上手.md` 与 `docs/发布说明_v0.9.0-beta.md`，`TODO.md` 按剩余事项重写，读缓存 `原理演示.html` 补 L1/L2 标签与入口，新增 `原理演示_写入.html`；`UpdateService` 的版本与仓库地址改为 `XuanJade/HDD-Supercharger`；`FlyDisk.csproj` 版本升至 `0.9.0-beta`；帮助文档修正“只支持读缓存”等旧文案。测试 593/593。
 - **静态测试 593/593 通过**（2026-12-16：W8.3 新增 36 项；含 W8.2-4 K 停止安全门 22 项与 B-1/C-6 16 项；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
+- **启动兜底修复 + 启动冒烟（2026-12-17）**：`Program.Main` 改为顶层 try/catch + `Run()`；`SetUnhandledExceptionMode` / `ThreadException` / `AppDomain.UnhandledException` 提前到 `ApplicationConfiguration.Initialize()` 之后、`UIThemeHelper.Initialize()` 之前（后者在部分机器上会提前建出窗口句柄，原先必抛 `InvalidOperationException` 导致启动即崩）；`ReportCrash` 同时写 `debug-security.log`。新增仓库内 `smoke_startup.ps1`（管理员：启动真实 exe，断言窗口出现且不新增 `crash.log`，自动关闭；`-DryRun` 可非管理员验证路径）。构建 0 错误，593/593。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
 - **界面重构（2026-12-09，7 项需求）已落地**：左导航 + 右内容区、主页双信息区 + 硬盘温度/状态卡片、机械硬盘小知识、
@@ -89,6 +90,7 @@
 
 ### 2.1 目标盘与启停
 
+- **启动异常兜底顺序（2026-12-17）**：`ApplicationConfiguration.Initialize()` 之后、`UIThemeHelper.Initialize()` 之前必须完成 `SetUnhandledExceptionMode(CatchException)` + `Application.ThreadException` + `AppDomain.CurrentDomain.UnhandledException` 注册。WinForms 规定线程上一旦创建过窗口句柄就不能再改异常模式，而 `UIThemeHelper.Initialize()` 的全局字体/AntdUI 初始化在部分机器上会提前建出句柄（本机实测必现）。`Main` 另包顶层 try/catch：写 `crash.log` / `debug-security.log` 并弹最小 MessageBox，避免启动阶段静默退出。
 - **启动硬拦**：非系统盘/非程序所在盘/非 pagefile 所在盘/非只读/有稳定身份（`型号|序列号`，无序列号拒绝）；块大小 4 KiB；L2 不能与被加速盘同盘。机械盘/可移动介质只警告。判据统一走 `PhysicalDiskHandle`。
 - **脱机前占用检查**：界面层在选盘与 L2 配置/容量校验后、任何盘脱机前，逐盘串行调用 Handle2 扫描；发现占用时红字提示，分支「继续启动/终止启动」。校验 L2 入口也先做一次；启动预检里触发的校验不重复。引擎不参与该判断。
 - **独占**：`IOCTL_DISK_SET_DISK_ATTRIBUTES`（persist=true）整盘脱机 + `dwShareMode=0` 独占。探针句柄用 `FILE_SHARE_READ|WRITE|DELETE`；独占只由 `dwShareMode=0` 保证。
@@ -232,6 +234,7 @@ D:\机械增压\FlyDisk\
 ├── AGENTS.md / TODO.md / README.md / THIRD-PARTY-NOTICES.md / LICENSE
 ├── 原理演示.html / 原理演示_写入.html
 ├── repro_bigread.py / smoke_stress.py / smoke_dual.py / smart_probe.cs / volume_lock_probe.py / w81_bench.ps1
+├── smoke_startup.ps1        # 仓库内启动冒烟（管理员；真实 exe 启动/窗口/crash.log 检查）
 ├── flydisk_survey.json
 ├── docs/
 │   ├── README.md                        # 文档索引（当前有效 / 已归档）
@@ -291,6 +294,8 @@ D:\机械增压\FlyDisk\
   唯一失败项「缓冲排空后快路恢复」在系统内存 > 95% 时必现（L1 被水位保护关闭），空闲时复跑即过。
   界面截图：`FlyDisk.UI.Tests.exe --shots` 会把主窗口各页与三个工具窗截图写到 `_build\UITests\shots\`。
 - 基准：`w81_bench.ps1 -Drive <盘符> -SizeMB 64 -Tag hit-on`（diskspd QD 扫描，结果落 `docs/测试报告/W8.1`）。
+- 启动冒烟（管理员 PowerShell；只启动程序并等待窗口，不会点“启动加速”或动任何盘）：
+  `D:\机械增压\FlyDisk\smoke_startup.ps1`；非管理员可先 `-DryRun` 验证 exe 路径。
 - **测量口径（2026-12-08 踩过坑）**：`-WarmSeconds` **绝不能设 0**。QD1 下 10 秒只读约 9 MB，16 MiB 工作集热不起来，测到的是冷读盘（4K 4.3 ms/次 ≈ 231 IOPS），曾被误判成"代码回归"并回退了一次改动。基线一律 `-WarmSeconds 3`（diskspd 64K 顺序 `-Sh`），同一文件 `-ReuseFile`，三遍取中位。
 - 改核心路径（L1/L2/写回/停止/克隆盘）必须补测试并跑全量；不要只跑单个场景。
 
