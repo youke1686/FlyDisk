@@ -14,7 +14,8 @@
 
 **当前状态（2026-12-16 更新）**
 
-- 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；`main` = `0590664`；发布 tag `v0.2.0-beta` = `0247aab`。
+- 分支 `feature/dual-mode`（**领先 `origin`，未推送**，见 `git log --oneline origin/feature/dual-mode..HEAD`）；**0.9.0-beta 已发布到 `hdd`（HDD-Supercharger）**：`main` 与 `feature/dual-mode` 已同步，tag `v0.9.0-beta`，发布包 `FlyDisk-v0.9.0-beta-win-x64.zip`。`origin` 未同步：`origin/feature/dual-mode` 仍在 `2451ca1`，`origin/main` 仍为 `0590664`；旧发布 tag `v0.2.0-beta` = `0247aab`。
+- **0.9.0-beta 文档面（2026-12-16）**：README / README_en 重写并换新跑分截图，新增 `docs/教程_5分钟上手.md` 与 `docs/发布说明_v0.9.0-beta.md`，`TODO.md` 按剩余事项重写，读缓存 `原理演示.html` 补 L1/L2 标签与入口，新增 `原理演示_写入.html`；`UpdateService` 的版本与仓库地址改为 `XuanJade/HDD-Supercharger`；`FlyDisk.csproj` 版本升至 `0.9.0-beta`；帮助文档修正“只支持读缓存”等旧文案。测试 557/557。
 - 静态测试 **557/557 通过**（2026-12-16，含 W8.2-4 K 停止安全门 22 项与 B-1/C-6 16 项；W8.2 非真机批次 1/2/3/5/6/7/8/9/10 落地后；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
@@ -227,7 +228,7 @@
 ```text
 D:\机械增压\FlyDisk\
 ├── AGENTS.md / TODO.md / README.md / THIRD-PARTY-NOTICES.md / LICENSE
-├── 原理演示.html
+├── 原理演示.html / 原理演示_写入.html
 ├── repro_bigread.py / smoke_stress.py / smoke_dual.py / smart_probe.cs / volume_lock_probe.py / w81_bench.ps1
 ├── flydisk_survey.json
 ├── docs/
@@ -239,6 +240,8 @@ D:\机械增压\FlyDisk\
 │   ├── W8.0_停止安全门_真机验收记录.md
 │   ├── W6-3_写回日志性能修复_记录.md
 │   ├── iSCSI克隆盘被判冗余路径_排障记录.md
+│   ├── 教程_5分钟上手.md
+│   ├── 发布说明_v0.9.0-beta.md
 │   ├── 发布说明_v0.2.0-beta.md
 │   ├── README_en.md
 │   ├── res/
@@ -319,6 +322,7 @@ D:\机械增压\FlyDisk\
     两个 remote 会暂时分叉，下次同步前先确认用户意图。
   - **2026-12-14**：本地新增若干提交（文档整理、`3eae988` AntdUI 并线、文档同步），**尚未推送**；
     推送时按本节规则同时推 `origin` 与 `hdd`（除非用户另有指示）。
+  - **2026-12-16**：按用户要求把 **0.9.0-beta** 发布到 `hdd`（`main` + `feature/dual-mode` + tag `v0.9.0-beta`），**未推 `origin`**；下次同步 `origin` 前先确认用户意图。
 
 ### 4.4 单位
 
