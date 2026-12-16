@@ -1403,13 +1403,12 @@ namespace FlyDisk
         {
             switch (_stopPhase)
             {
+                case StopPhase.LockingVolumes: return Locale.T("stop.phase.lockingVolumes");
+                case StopPhase.OffliningClone: return Locale.T("stop.phase.offliningClone");
                 case StopPhase.LoggingOut: return Locale.T("stop.phase.loggingOut");
                 case StopPhase.WaitingForIdle: return Locale.T("stop.phase.waitingForIdle");
                 case StopPhase.Draining: return Locale.T("stop.phase.draining");
-                default:
-                    if (_stopRoundCount > 0)
-                        return Locale.T("stop.phase.checkingVolumes", _stopRound, _stopRoundCount);
-                    return Locale.T("stop.phase.preparing");
+                default: return Locale.T("stop.phase.preparing");
             }
         }
 
@@ -2700,7 +2699,7 @@ namespace FlyDisk
             _targetOperationPending = true;
             _targetOperationStarting = false;
             _stopSkipRequested = false;
-            _stopPhase = StopPhase.CheckingVolumes;
+            _stopPhase = StopPhase.LockingVolumes;
             _stopRound = 0;
             _stopRoundCount = 0;
             _stopProgressStartMs = Environment.TickCount64;
@@ -2718,7 +2717,7 @@ namespace FlyDisk
                     if (!session.Engine.IsRunning) continue;
 
                     _stopSkipRequested = false;
-                    _stopPhase = StopPhase.CheckingVolumes;
+                    _stopPhase = StopPhase.LockingVolumes;
                     _stopRound = 0;
                     _stopRoundCount = 0;
                     _stopProgressStartMs = Environment.TickCount64;
@@ -2862,7 +2861,7 @@ namespace FlyDisk
             finally
             {
                 _stopSkipRequested = false;
-                _stopPhase = StopPhase.CheckingVolumes;
+                _stopPhase = StopPhase.LockingVolumes;
                 _stopRound = 0;
                 _stopRoundCount = 0;
                 _targetOperationPending = false;

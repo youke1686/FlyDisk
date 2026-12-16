@@ -248,38 +248,313 @@ namespace FlyDisk.Engine
         private const uint FILE_SHARE_WRITE = 0x2;
         private const uint FILE_SHARE_DELETE = 0x4;
         private const uint OPEN_EXISTING = 3;
+        private const uint FSCTL_LOCK_VOLUME = 0x00090018;
+        private const uint FSCTL_UNLOCK_VOLUME = 0x0009001C;
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess,
-            uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+            uint dwShareMode, IntPtr lpSecurityParameters, uint dwCreationDisposition,
             uint dwFlagsAndAttributes, IntPtr hTemplateFile);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool FlushFileBuffers(SafeFileHandle hFile);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeviceIoControl(SafeFileHandle hDevice, uint dwIoControlCode,
+            IntPtr lpInBuffer, int nInBufferSize, IntPtr lpOutBuffer, int nOutBufferSize,
+            out int lpBytesReturned, IntPtr lpOverlapped);
+
         #endregion
     }
 
+    internal enum CloneVolumeLockKind
+    {
+        Ok = 0,
+        NoVolume = 1,
+        OpenFailed = 2,
+        LockFailed = 3,
+    }
+
     /// <summary>
-    /// 【W8.0 停止安全门】两条纯判定：**能不能摘设备**、**本次账本该按干净还是脏提交**。
+    /// W8.2-4 候选 K：批量锁定克隆卷（GENERIC_READ|WRITE，共享读写，FSCTL_LOCK_VOLUME）。
+    /// 锁成功 ⇒ 卷被 NTFS 刷空并卸载、拒绝新打开；失败不抛异常，由调用方按 VolumeBusy 拒绝停止。
+    /// 任何失败路径都会把此前已锁住的卷解锁关句柄。
+    /// </summary>
+    internal sealed class CloneVolumeLock
+    {
+        private const uint GENERIC_READ = 0x80000000;
+        private const uint GENERIC_WRITE = 0x40000000;
+        private const uint FILE_SHARE_READ = 0x1;
+        private const uint FILE_SHARE_WRITE = 0x2;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FSCTL_LOCK_VOLUME = 0x00090018;
+        private const uint FSCTL_UNLOCK_VOLUME = 0x0009001C;
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess,
+            uint dwShareMode, IntPtr lpSecurityParameters, uint dwCreationDisposition,
+            uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeviceIoControl(SafeFileHandle hDevice, uint dwIoControlCode,
+            IntPtr lpInBuffer, int nInBufferSize, IntPtr lpOutBuffer, int nOutBufferSize,
+            out int lpBytesReturned, IntPtr lpOverlapped);
+
+        // 仅测试注入：null = 真实系统调用
+        internal static Func<int, List<(string DisplayRoot, string VolumePath)>>? VolumesHook;
+        internal static Func<string, (SafeFileHandle Handle, int Error)>? OpenHook;
+        internal static Func<SafeFileHandle, int>? LockHook;
+        internal static Func<SafeFileHandle, int>? UnlockHook;
+
+        private readonly List<SafeFileHandle> _handles;
+        private bool _closed;
+
+        private CloneVolumeLock(CloneVolumeLockKind kind, string problem, long elapsedMs,
+            List<SafeFileHandle> handles)
+        {
+            Kind = kind;
+            Problem = problem;
+            ElapsedMs = elapsedMs;
+            _handles = handles;
+        }
+
+        public CloneVolumeLockKind Kind { get; }
+        public string Problem { get; }
+        public long ElapsedMs { get; }
+        public bool Success => Kind == CloneVolumeLockKind.Ok || Kind == CloneVolumeLockKind.NoVolume;
+        public int LockedCount => _handles.Count;
+
+        public static CloneVolumeLock Acquire(IReadOnlyList<int> diskNumbers)
+        {
+            long begin = Environment.TickCount64;
+            var handles = new List<SafeFileHandle>();
+            try
+            {
+                foreach (int diskNumber in diskNumbers)
+                {
+                    List<(string DisplayRoot, string VolumePath)> volumes;
+                    if (VolumesHook != null)
+                    {
+                        volumes = VolumesHook(diskNumber) ?? new List<(string, string)>();
+                    }
+                    else
+                    {
+                        try
+                        {
+                            List<VolumeOccupancy.VolumeRef> found =
+                                VolumeOccupancy.GetVolumePaths(diskNumber, out _, out _);
+                            volumes = new List<(string, string)>(found.Count);
+                            foreach (VolumeOccupancy.VolumeRef v in found)
+                                volumes.Add((v.DisplayRoot, v.VolumePath));
+                        }
+                        catch (Exception ex)
+                        {
+                            return new CloneVolumeLock(CloneVolumeLockKind.OpenFailed,
+                                Locale.T("stop.fail.volumeLockPrepare", ex.Message),
+                                Environment.TickCount64 - begin, handles);
+                        }
+                    }
+
+                    foreach ((string displayRoot, string volumePath) in volumes)
+                    {
+                        SafeFileHandle handle;
+                        int openError = 0;
+                        if (OpenHook != null)
+                        {
+                            (handle, openError) = OpenHook(volumePath);
+                        }
+                        else
+                        {
+                            handle = OpenVolume(volumePath);
+                            if (handle.IsInvalid) openError = Marshal.GetLastWin32Error();
+                        }
+
+                        if (handle == null || handle.IsInvalid)
+                        {
+                            if (handle != null)
+                            {
+                                try { handle.Dispose(); } catch { }
+                            }
+                            ReleaseHandles(handles);
+                            return new CloneVolumeLock(CloneVolumeLockKind.OpenFailed,
+                                Locale.T("stop.fail.volumeNoHandle", displayRoot, openError),
+                                Environment.TickCount64 - begin, handles);
+                        }
+
+                        int lockError = LockHook != null ? LockHook(handle) : LockHandle(handle);
+                        if (lockError != 0)
+                        {
+                            try { handle.Dispose(); } catch { }
+                            ReleaseHandles(handles);
+                            return new CloneVolumeLock(CloneVolumeLockKind.LockFailed,
+                                Locale.T("stop.fail.volumeLockFailed", displayRoot, lockError),
+                                Environment.TickCount64 - begin, handles);
+                        }
+                        handles.Add(handle);
+                    }
+                }
+
+                if (handles.Count == 0)
+                {
+                    return new CloneVolumeLock(CloneVolumeLockKind.NoVolume, string.Empty,
+                        Environment.TickCount64 - begin, handles);
+                }
+                return new CloneVolumeLock(CloneVolumeLockKind.Ok, string.Empty,
+                    Environment.TickCount64 - begin, handles);
+            }
+            catch (Exception ex)
+            {
+                ReleaseHandles(handles);
+                return new CloneVolumeLock(CloneVolumeLockKind.OpenFailed,
+                    Locale.T("stop.fail.volumeLockPrepare", ex.Message),
+                    Environment.TickCount64 - begin, handles);
+            }
+        }
+
+        public void UnlockAndClose()
+        {
+            if (_closed) return;
+            _closed = true;
+            ReleaseHandles(_handles);
+            _handles.Clear();
+        }
+
+        private static void ReleaseHandles(List<SafeFileHandle> handles)
+        {
+            for (int i = handles.Count - 1; i >= 0; i--)
+            {
+                SafeFileHandle handle = handles[i];
+                try
+                {
+                    int error = UnlockHook != null ? UnlockHook(handle) : UnlockHandle(handle);
+                    if (error != 0)
+                        LogService.DebugFile($"停止前锁卷：解锁卷句柄失败，错误码 {error}");
+                }
+                catch (Exception ex)
+                {
+                    LogService.DebugFile($"停止前锁卷：解锁卷句柄异常：{ex.Message}");
+                }
+                finally
+                {
+                    try { handle.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private static SafeFileHandle OpenVolume(string volumePath)
+            => CreateFileW(volumePath.TrimEnd('\\'), GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+
+        private static int LockHandle(SafeFileHandle handle)
+            => DeviceIoControl(handle, FSCTL_LOCK_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0,
+                out _, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error();
+
+        private static int UnlockHandle(SafeFileHandle handle)
+            => DeviceIoControl(handle, FSCTL_UNLOCK_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0,
+                out _, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error();
+    }
+
+    /// <summary>
+    /// W8.2-4 候选 K：锁卷后的“克隆盘临时脱机 → 登出 → 解锁”事务状态。
+    /// Commit = 登出成功（设备随会话消失），只解锁/关句柄；Rollback/Dispose = 解锁并把已脱机的克隆盘恢复联机。
+    /// </summary>
+    internal sealed class CloneVolumeStopGuard : IDisposable
+    {
+        private readonly CloneVolumeLock _volumeLock;
+        private readonly List<int> _offlined = new();
+        private Func<int, string?>? _restoreOnline;
+        private bool _closed;
+
+        public CloneVolumeStopGuard(CloneVolumeLock volumeLock)
+        {
+            _volumeLock = volumeLock;
+        }
+
+        public bool TryOffline(IReadOnlyList<int> diskNumbers,
+            Func<int, (bool Ok, string Error)> offline,
+            Func<int, string?> restoreOnline,
+            out string problem)
+        {
+            _restoreOnline = restoreOnline;
+            _offlined.Clear();
+            problem = string.Empty;
+            foreach (int diskNumber in diskNumbers)
+            {
+                bool ok;
+                string error;
+                try { (ok, error) = offline(diskNumber); }
+                catch (Exception ex) { ok = false; error = ex.Message; }
+                if (!ok)
+                {
+                    problem = Locale.T("stop.fail.cloneOfflineFailed", diskNumber, error);
+                    string rollbackError = Rollback();
+                    if (rollbackError.Length > 0) problem += " " + rollbackError;
+                    return false;
+                }
+                _offlined.Add(diskNumber);
+            }
+            return true;
+        }
+
+        public string Rollback()
+        {
+            UnlockAndClose();
+            var errors = new List<string>();
+            if (_restoreOnline != null)
+            {
+                for (int i = _offlined.Count - 1; i >= 0; i--)
+                {
+                    int diskNumber = _offlined[i];
+                    string? error;
+                    try { error = _restoreOnline(diskNumber); }
+                    catch (Exception ex) { error = ex.Message; }
+                    if (!string.IsNullOrEmpty(error))
+                        errors.Add(Locale.T("stop.fail.cloneOnlineRollbackFailed", diskNumber, error));
+                }
+            }
+            _offlined.Clear();
+            return errors.Count == 0 ? string.Empty : string.Join(" ", errors);
+        }
+
+        public void Commit()
+        {
+            UnlockAndClose();
+            _offlined.Clear();
+            _restoreOnline = null;
+        }
+
+        public void UnlockAndClose()
+        {
+            if (_closed) return;
+            _closed = true;
+            _volumeLock.UnlockAndClose();
+        }
+
+        public void Dispose()
+        {
+            if (_offlined.Count > 0)
+            {
+                string error = Rollback();
+                if (error.Length > 0) LogService.DebugFile($"停止加速：回滚克隆卷时出错：{error}");
+            }
+            else
+            {
+                UnlockAndClose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 【W8.0 停止安全门】账本提交判定（W8.2-4 K 后只剩 DecideStoppedLedger；旧 IsQuiet 判定已删除）。
     ///
     /// 单独拎出来是为了能被 <c>_测试\PR1</c> 直接覆盖：真正的刷写只能在真机上验，
     /// 但"什么情况允许摘盘"这条规则本身必须能在没有磁盘的机器上回归。
     /// </summary>
     internal static class CloneVolumeStopGate
     {
-        /// <summary>
-        /// 这块盘是否已经"写空且静止"：<see cref="CloneVolumeFlushKind.NoVolume"/> 直接算静（没有卷可丢），
-        /// 其余只有"刷写成功 + 静默窗口内零写入 + 没有在途命令"才算静。
-        /// </summary>
-        public static bool IsQuiet(CloneVolumeFlushKind flush, long writeDeltaSectors, bool idle)
-        {
-            if (flush == CloneVolumeFlushKind.NoVolume) return true;
-            if (flush != CloneVolumeFlushKind.Ok) return false;
-            return writeDeltaSectors == 0 && idle;
-        }
-
         /// <summary>
         /// 本次停止提交什么账本。
         ///

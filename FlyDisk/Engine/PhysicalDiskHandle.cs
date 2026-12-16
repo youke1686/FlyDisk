@@ -590,6 +590,45 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
+        /// W8.2-4 候选 K：**临时**把克隆盘整盘脱机（<c>persist=false</c>），供停止流程在锁卷后
+        /// 立刻完成 iSCSI 登出；设备随会话消失，脱机属性不跨会话保留。
+        /// 与 <see cref="TryOffline"/> 的区别只在 persist：那个给源盘/开机保持脱机用，
+        /// 这个只用于克隆盘临时的“锁卷 → 脱机 → 登出”序列。
+        /// </summary>
+        public static bool TryOfflineClone(int diskNumber, out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                using SafeFileHandle probe = CreateAttributeHandle(diskNumber);
+                if (probe.IsInvalid)
+                {
+                    error = Locale.T("engine.disk.offlineNoWriteAccess", diskNumber, LastErrorText());
+                    return false;
+                }
+
+                if (!PhysicalDiskControl.SetOnlineStatus(probe, online: false, persist: false))
+                {
+                    error = Locale.T("engine.disk.offlineFailed", diskNumber);
+                    return false;
+                }
+
+                if (!PhysicalDiskControl.UpdateDiskProperties(probe))
+                {
+                    LogService.DebugFile($"克隆盘 {diskNumber} 已临时脱机，但重新枚举（IOCTL_DISK_UPDATE_PROPERTIES）失败");
+                }
+
+                LogService.DebugFile($"克隆盘 {diskNumber} 已临时脱机（persist=false；W8.2-4 K 锁卷后登出准备）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = Locale.T("engine.disk.offlineFailedWithError", diskNumber, ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 复读**任意物理盘**此刻的属性（脱机 / 只读）——与 <see cref="TryGetCurrentAttributes"/> 的区别是
         /// 它拿的是临时探针句柄，因此**只在我们没有独占该盘时可用**（"开机保持脱机"用它在动手前看一眼状态）。
         /// </summary>

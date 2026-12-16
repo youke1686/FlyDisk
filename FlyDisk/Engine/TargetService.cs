@@ -172,26 +172,6 @@ namespace FlyDisk.Engine
         /// </summary>
         private const int IdleLogIntervalMs = 60000;
 
-        // ===== W8.0 停止安全门：摘设备之前先确认克隆卷"写空且静止"=====
-
-        /// <summary>
-        /// 单次 <c>FlushFileBuffers</c>（卷句柄）的等待上限（毫秒）。
-        ///
-        /// 30 秒是算出来的而不是拍的：极速模式的脏上限是 <c>min(物理内存/8, 2 GiB)</c>，最坏情况
-        /// 2 GiB 积压要在机械盘上推完（≈150 MB/s）要十几秒，10 秒会把"正在正常刷"误判成失败。
-        /// 超时**不是失败重试**，而是"无法确认"⇒ 拒绝停止（见 <see cref="VerifyCloneVolumesQuiet"/>）。
-        /// </summary>
-        private const int StopFlushBudgetMs = 30000;
-
-        /// <summary>
-        /// 刷写成功之后的"静默窗口"（毫秒）：这段时间内**还有写命令进来**就说明应用仍在写，
-        /// 刷完的下一秒又会被写脏，不能摘设备。
-        /// </summary>
-        private const int StopQuietWindowMs = 600;
-
-        /// <summary>刷写 + 静默窗口最多试几轮（持续写入时约 2 秒内出结论，再久也没意义）</summary>
-        private const int StopFlushAttempts = 3;
-
         /// <summary>
         /// W8.2-4（B-1）：关机路径刷写预算默认值（毫秒）。由 2 s 放宽到 15 s，给机械盘一次真实
         /// 脏页积压留余量；可用 <see cref="DiskConfig.ShutdownFlushBudgetMs"/> 配置，夹到 [1 s, 60 s]。
@@ -231,8 +211,8 @@ namespace FlyDisk.Engine
         public LedgerCommit LastLedgerCommit { get; private set; }
 
         /// <summary>
-        /// 上一次停止前"确认克隆卷已写空"花掉的毫秒数（0 = 本次没跑这道门：没有克隆盘 / 远程）。
-        /// 只给界面写一行主日志用——停止偶尔会慢一两秒，用户应该看得到慢在哪。
+        /// W8.2-4（K）上一次正常停止“锁卷 + 克隆盘临时脱机 + 登出”花掉的毫秒数
+        /// （0 = 本次没跑这道门：启动失败清理 / 强制停止）。只给界面写主日志用。
         /// </summary>
         public long LastStopFlushMs { get; private set; }
 
@@ -635,16 +615,16 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 停止：**先确认克隆卷真的写完了**（W8.0）→ 再确认**没有发起程序还连着**（有则拒绝，且不动任何状态）
-        /// → target 下线 → 等在途命令结束 → 冻结并落盘 L2 账本 → 关句柄。
+        /// 停止：**锁卷 → 克隆盘临时脱机 → 锁保持中登出**（W8.2-4 K 停止安全门；失败按 VolumeBusy 拒绝且回滚）
+        /// → 确认**没有别的发起程序还连着** → target 下线 → 等在途命令结束 → 冻结并落盘 L2 账本 → 关句柄。
         /// **盘保持脱机**（盘归本程序管）：想拿回原来的盘符要再启动本程序连接 iSCSI，
         /// 或调 <see cref="TryReonlineDisk"/>，或用「磁盘管理 → 联机」
         /// （后两者会让跨重启的 L2 缓存被判为过期而作废）。
         /// </summary>
         /// <param name="verifyVolumes">
-        /// 是否先跑 **W8.0 停止安全门**（刷写克隆卷 + 静默窗口）。默认开。
+        /// 是否先跑 **W8.2-4 K 停止安全门**（锁克隆卷 → 克隆盘临时脱机 → 锁保持中登出）。默认开。
         /// **只有"启动失败后的清理"会传 false**（<c>Form1.StopStartedAsync</c>）：那时用户还没开始用这块盘，
-        /// 而清理绝不能被"卷上有人在写"挡住——否则"全成或全不成"会退化成"停不下来"。
+        /// 而清理绝不能被"卷上有人占用"挡住——否则"全成或全不成"会退化成"停不下来"。
         /// </param>
         /// <returns>成功返回 <see cref="EngineResult.Success"/>；被拒（例如还有别的 iSCSI 连接挂着）
         /// 返回 <see cref="EngineResult.Rejected"/>——**不再用异常表示"拒绝"**，好让调试器不被预期结果打断</returns>
@@ -694,37 +674,80 @@ namespace FlyDisk.Engine
             // 每次停止都从 0 起算：这一步没跑（清理路径 / 没有克隆盘）时界面不该报一个上次留下的耗时。
             LastStopFlushMs = 0;
 
-            // ⓪′ 【W8.0 停止安全门】**必须在登出之前**：登出 iSCSI 会话就等于把设备从设备栈里摘掉，
-            //     而 Windows 对克隆盘那份 NTFS 缓存（还没下发的脏页）只有我们主动刷才会写下去；
-            //     摘完再判空闲永远来不及——2026-12-07 的「磁盘被意外移除 + $Mft 延迟写入失败」就是这么来的。
-            //     这一步失败时**一个字节都没动**：target 还在、会话还在、盘还挂着。
-            if (verifyVolumes)
+            // ⓪′ 【W8.2-4 候选 K】停止安全门（顺序不可颠倒：锁卷 → 克隆盘临时脱机 → 锁保持中登出）：
+            //     ① 锁卷（失败=有打开文件/占用 ⇒ 拒绝停止，一个字节都不动；锁把卷刷空并卸载）；
+            //     ② 锁保持中把克隆盘整盘临时脱机（persist=false；锁已把卷卸载，脱机仅几毫秒）；
+            //     ③ 锁保持中登出 iSCSI——磁盘已脱机，登出不再返回设备忙（0xEFFF0040），
+            //        且锁/脱机期间没有任何写入缝隙；finally 解锁关句柄，失败则恢复联机后走原有失败分支。
+            CloneVolumeStopGuard? stopGuard = null;
+            long guardStart = Environment.TickCount64;
+            try
             {
-                if (_skipStopRequested)
-                    return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
-                        Locale.T("stop.fail.skipRequested"), 0, 0);
-                Report(StopPhase.CheckingVolumes, 1, StopFlushAttempts);
-                if (!VerifyCloneVolumesQuiet(out string volumeProblem, onProgress))
+                if (verifyVolumes)
                 {
-                    LogService.DebugFile($"停止加速：克隆卷尚未写空或无法确认，拒绝停止（{volumeProblem}）");
-                    return EngineResult.RejectStop(StopFailureKind.VolumeBusy, volumeProblem, 0, 0);
-                }
-            }
+                    if (_skipStopRequested)
+                        return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                            Locale.T("stop.fail.skipRequested"), 0, 0);
 
-            // ⓪ 先摘掉**本程序自己**自动挂载的那条会话（"停止加速即摘除"）。不摘的话，下面
-            //    "有连接就拒绝停止"会把它数进去，用户就永远停不下来了；而且它正是"上层文件系统
-            //    还挂着这块盘"本身，登出会让设备从设备栈安全移除，盘自然消失。
-            //    摘完等 TCP 连接真正从 ESTABLISHED 列表里消失，再判有没有**别的**连接。
-            //    登出失败时按 0s / 0.5s / 1s 重试 3 次（登出失败通常是设备暂时还被占用）。
-            Report(StopPhase.LoggingOut);
-            if (_skipStopRequested)
-                return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
-                    Locale.T("stop.fail.skipRequested"), 0, 0);
-            bool logoutOk = DisconnectInitiatorWithRetry();
-            if (_skipStopRequested)
-                return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
-                    Locale.T("stop.fail.skipRequested"), 0, 0);
-            WaitForAutoConnectionGone();
+                    int[] cloneDisks = _cloneDiskNumbers.ToArray();
+                    Report(StopPhase.LockingVolumes);
+                    CloneVolumeLock volumeLock = CloneVolumeLock.Acquire(cloneDisks);
+                    if (!volumeLock.Success)
+                    {
+                        LogService.DebugFile($"停止加速：克隆卷锁定失败或无法确认，拒绝停止（{volumeLock.Problem}）");
+                        return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                            volumeLock.Problem, 0, 0);
+                    }
+                    stopGuard = new CloneVolumeStopGuard(volumeLock);
+
+                    if (_skipStopRequested)
+                    {
+                        string rollback = stopGuard.Rollback();
+                        return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                            Locale.T("stop.fail.skipRequested") +
+                            (rollback.Length > 0 ? " " + rollback : string.Empty), 0, 0);
+                    }
+
+                    Report(StopPhase.OffliningClone);
+                    if (!stopGuard.TryOffline(cloneDisks,
+                            disk => { bool ok = TryOfflineCloneForStop(disk, out string err); return (ok, err); },
+                            TryReonlineCloneForStop, out string offlineProblem))
+                    {
+                        LogService.DebugFile($"停止加速：克隆盘临时脱机失败，拒绝停止（{offlineProblem}）");
+                        return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                            offlineProblem, 0, 0);
+                    }
+                }
+
+                // ⓪ 先摘掉**本程序自己**自动挂载的那条会话（"停止加速即摘除"）。不摘的话，下面
+                //    "有连接就拒绝停止"会把它数进去，用户就永远停不下来了；而且它正是"上层文件系统
+                //    还挂着这块盘"本身，登出会让设备从设备栈安全移除，盘自然消失。
+                //    摘完等 TCP 连接真正从 ESTABLISHED 列表里消失，再判有没有**别的**连接。
+                //    登出失败时按 0s / 0.5s / 1s 重试 3 次（登出失败通常是设备暂时还被占用）。
+                Report(StopPhase.LoggingOut);
+                if (_skipStopRequested)
+                {
+                    string rollback = stopGuard?.Rollback() ?? string.Empty;
+                    return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                        Locale.T("stop.fail.skipRequested") +
+                        (rollback.Length > 0 ? " " + rollback : string.Empty), 0, 0);
+                }
+                bool logoutOk = DisconnectInitiatorWithRetry();
+                if (logoutOk)
+                {
+                    stopGuard?.Commit();
+                    if (verifyVolumes) LastStopFlushMs = Environment.TickCount64 - guardStart;
+                }
+                else
+                {
+                    string rollback = stopGuard?.Rollback() ?? string.Empty;
+                    if (rollback.Length > 0)
+                        LogService.DebugFile($"停止加速：登出失败回滚时恢复联机失败（{rollback}）");
+                    if (_skipStopRequested)
+                        return EngineResult.RejectStop(StopFailureKind.VolumeBusy,
+                            Locale.T("stop.fail.skipRequested"), 0, 0);
+                }
+                WaitForAutoConnectionGone();
 
             // 拒绝的理由：停止会把盘从**正在使用它的文件系统**脚下抽走（target 下线 + 关句柄 + 盘保持脱机），
             // 挂在 iSCSI 上的 NTFS 会当场收到介质错误——这跟运行中拔盘是同一件事。
@@ -751,139 +774,24 @@ namespace FlyDisk.Engine
                     Locale.T("stop.fail.inflight"), connections, 0);
             }
 
-            Report(StopPhase.Draining);
-            DrainResult? drain = StopCore(restoreDeviceState: false, drainPrompt: drainPrompt);
-            return EngineResult.SuccessWithDrain(drain);
+                Report(StopPhase.Draining);
+                DrainResult? drain = StopCore(restoreDeviceState: false, drainPrompt: drainPrompt);
+                return EngineResult.SuccessWithDrain(drain);
+            }
+            finally
+            {
+                // 任何路径都必须解锁/关句柄；未提交（未成功登出）时还会把已临时脱机的克隆盘恢复联机。
+                stopGuard?.Dispose();
+            }
         }
 
-        /// <summary>
-        /// 【W8.0 停止安全门】确认克隆盘上的卷"写空且静止"。
-        ///
-        /// 判据分两段，缺一不可：
-        /// ① **刷写**——对克隆盘每个卷的句柄刷一遍（<see cref="CloneVolumeFlush"/>，内部是 <c>FlushFileBuffers</c>），
-        ///    把 NTFS 压在系统缓存里、还没下发的脏页真正写进盘。刷完数据才"在盘上"；
-        /// ② **静默窗口**——刷写只代表某一刻写完了，应用下一秒还能继续写。用本会话的
-        ///    <see cref="CachedPhysicalDisk.WriteSectorsTotal"/> 看 <see cref="StopQuietWindowMs"/> 内
-        ///    还有没有写命令进来；有就重刷，最多 <see cref="StopFlushAttempts"/> 轮。
-        ///
-        /// **拒绝的方向是刻意的**：拿不到句柄 / 刷写失败 / 超时 / 一直都在写 ⇒ 拒绝停止，**一个字节都不动**
-        /// （target、会话、盘全保持原样）。用户此刻的安全出口只有"等写盘的程序停下来"；
-        /// 确实要立刻摘盘就走分支框的「强制停止」，那条路会明确警告并落脏账本。
-        /// 反过来把"做不到"当"没事"处理，正是 2026-12-07 卷损坏的成因。
-        ///
-        /// ⚠ 本方法跑在 <c>Task.Run</c> 的线程池线程上（启停已移到后台），可以安全 <see cref="Thread.Sleep"/>。
-        /// </summary>
-        /// <param name="problem">被拒时已本地化的原因（界面直接展示）</param>
-        /// <returns>true = 可以安全摘盘</returns>
-        private bool VerifyCloneVolumesQuiet(out string problem, Action<StopProgress>? onProgress = null)
-        {
-            problem = string.Empty;
-            LastStopFlushMs = 0;
+        /// <summary>W8.2-4 K：锁卷成功后把克隆盘临时脱机（persist=false）。</summary>
+        private static bool TryOfflineCloneForStop(int diskNumber, out string error)
+            => PhysicalDiskHandle.TryOfflineClone(diskNumber, out error);
 
-            int[] cloneDisks = _cloneDiskNumbers.ToArray();
-            if (cloneDisks.Length == 0)
-            {
-                // 手动挂载模式下用户可能根本没连上来；没有克隆盘时也没有文件系统缓存可丢。
-                return true;
-            }
-
-            long lastDeltaSectors = 0;
-            for (int attempt = 1; attempt <= StopFlushAttempts; attempt++)
-            {
-                if (_skipStopRequested)
-                {
-                    problem = Locale.T("stop.fail.skipRequested");
-                    return false;
-                }
-                onProgress?.Invoke(new StopProgress(StopPhase.CheckingVolumes, attempt, StopFlushAttempts));
-                bool quiet = true;
-                foreach (int diskNumber in cloneDisks)
-                {
-                    if (_skipStopRequested)
-                    {
-                        problem = Locale.T("stop.fail.skipRequested");
-                        return false;
-                    }
-                    if (!TryProbeCloneDisk(diskNumber)) continue;
-
-                    CloneVolumeFlushResult flush = CloneVolumeFlush.FlushDisk(diskNumber, StopFlushBudgetMs);
-                    LastStopFlushMs += flush.ElapsedMs;
-                    if (_skipStopRequested)
-                    {
-                        problem = Locale.T("stop.fail.skipRequested");
-                        return false;
-                    }
-
-                    if (flush.Kind != CloneVolumeFlushKind.Ok && flush.Kind != CloneVolumeFlushKind.NoVolume)
-                    {
-                        // 句柄打不开 / 刷写失败 / 超时 / 上一轮还没退出：重试解决不了，直接拒绝。
-                        problem = flush.Detail;
-                        return false;
-                    }
-
-                    if (flush.Kind == CloneVolumeFlushKind.NoVolume) continue;   // 没有卷 ⇒ 没有缓存可丢
-
-                    long before = _disk?.WriteSectorsTotal ?? 0;
-                    // C-6：静默窗口按 50 ms 分片等待，用户点「跳过本轮」时尽快退出，不必等满整窗。
-                    for (int waited = 0; waited < StopQuietWindowMs && !_skipStopRequested; waited += 50)
-                        Thread.Sleep(Math.Min(50, StopQuietWindowMs - waited));
-                    if (_skipStopRequested)
-                    {
-                        problem = Locale.T("stop.fail.skipRequested");
-                        return false;
-                    }
-                    long after = _disk?.WriteSectorsTotal ?? 0;
-                    long delta = after - before;
-                    bool idle = _disk == null || _disk.IsIdle;
-
-                    if (CloneVolumeStopGate.IsQuiet(flush.Kind, delta, idle))
-                    {
-                        LogService.DebugFile($"停止前确认：磁盘 {diskNumber} 的卷已写空，" +
-                                             $"{StopQuietWindowMs} 毫秒内没有新写入");
-                        continue;
-                    }
-
-                    quiet = false;
-                    lastDeltaSectors = delta;
-                    LogService.DebugFile($"停止前确认：磁盘 {diskNumber} 仍在写" +
-                                         $"（{StopQuietWindowMs} 毫秒内 {delta} 扇区，在途命令={(idle ? "无" : "有")}），" +
-                                         $"第 {attempt}/{StopFlushAttempts} 轮");
-                }
-
-                if (!quiet) continue;
-
-                // 静默窗口通过后再**补刷一次**，然后立刻返回（紧接着调用方就登出）：
-                // ① 把窗口期间可能积下的少量脏页推下去；② 让"最后一次刷写"紧贴摘盘，
-                // 把"刷完又被写脏"的空档从"窗口 + 登出"缩到只有几毫秒。
-                foreach (int diskNumber in cloneDisks)
-                {
-                    if (_skipStopRequested)
-                    {
-                        problem = Locale.T("stop.fail.skipRequested");
-                        return false;
-                    }
-                    if (!TryProbeCloneDisk(diskNumber)) continue;
-
-                    CloneVolumeFlushResult last = CloneVolumeFlush.FlushDisk(diskNumber, StopFlushBudgetMs);
-                    LastStopFlushMs += last.ElapsedMs;
-                    if (last.Kind != CloneVolumeFlushKind.Ok && last.Kind != CloneVolumeFlushKind.NoVolume)
-                    {
-                        problem = last.Detail;
-                        return false;
-                    }
-                }
-
-                LogService.DebugFile($"停止前确认：克隆卷已写空并补刷一次（共 {LastStopFlushMs} 毫秒），" +
-                                     $"进入摘盘流程");
-                return true;
-            }
-
-            int bytesPerSector = _disk?.BytesPerSector ?? 512;
-            double mbPerSecond = lastDeltaSectors * bytesPerSector / (StopQuietWindowMs / 1000.0) / 1000000.0;
-            problem = Locale.T("stop.fail.volumeStillWriting", StopQuietWindowMs / 1000.0,
-                mbPerSecond.ToString("F1"));
-            return false;
-        }
+        /// <summary>W8.2-4 K：登出失败/异常回滚时把克隆盘恢复到联机；null = 成功。</summary>
+        private static string? TryReonlineCloneForStop(int diskNumber)
+            => PhysicalDiskHandle.TryOnline(diskNumber, out string error, isClone: true) ? null : error;
 
         /// <summary>
         /// 停机前确认克隆盘还在系统里。盘号会因拔插 / 会话变化被别的盘复用，
@@ -2375,8 +2283,8 @@ namespace FlyDisk.Engine
         /// <summary>其他内部错误</summary>
         Internal = 4,
         /// <summary>
-        /// 【W8.0】克隆卷还没写完 / 停不下来：刷写失败、卷句柄打不开、刷写超时，或静默窗口内仍有写入。
-        /// 走到这里时**什么都还没动**（会话、盘、缓存全在），用户可以等写盘的程序停下来再试。
+        /// W8.2-4（K）：锁卷失败（有打开文件/占用）、克隆盘无法临时脱机，或用户跳过本轮。
+        /// 走到这里时会话、盘、缓存全在（锁/脱机失败会回滚恢复），用户可关闭占用程序后再试。
         /// </summary>
         VolumeBusy = 5,
     }
@@ -2384,14 +2292,16 @@ namespace FlyDisk.Engine
     /// <summary>W8.2-4（C-6）：正常停止的阶段（界面用 当前阶段 + 已用时 显示进度）。</summary>
     public enum StopPhase
     {
-        /// <summary>确认克隆卷已写空（W8.0 停止安全门）</summary>
-        CheckingVolumes = 0,
+        /// <summary>锁定克隆卷（W8.2-4 K）</summary>
+        LockingVolumes = 0,
+        /// <summary>把克隆盘临时脱机（persist=false）</summary>
+        OffliningClone = 1,
         /// <summary>登出本程序自动挂载的 iSCSI 会话</summary>
-        LoggingOut = 1,
+        LoggingOut = 2,
         /// <summary>等待在途命令结束</summary>
-        WaitingForIdle = 2,
+        WaitingForIdle = 3,
         /// <summary>排空写回缓冲并收尾</summary>
-        Draining = 3,
+        Draining = 4,
     }
 
     /// <summary>W8.2-4（C-6）：一次停止进度（阶段 + 可选轮次）。</summary>
