@@ -332,6 +332,7 @@ namespace FlyDisk.Engine
 
             WriteContainerHeader(_indexContainerId);
             WriteIndexClean();
+            MarkLogCleanForV5();
             _stampRotated = false;
             LogService.DebugFile($"L2 校验：账本已确认与源盘一致，容器身份戳已写回 0x{_indexContainerId:X16}");
         }
@@ -362,6 +363,42 @@ namespace FlyDisk.Engine
             }
         }
 
+        /// <summary>W9：校验确认后，让 v5 日志以 Clean 状态收口（否则旧日志尾部的 Recovered/Dirty 记录仍会盖过检查点头）。</summary>
+        private void MarkLogCleanForV5()
+        {
+            if (_indexHeaderBytes == null) return;
+            if (!L2IndexHeader.TryRead(_indexHeaderBytes, out L2IndexHeader header)) return;
+            if (header.Version < 5) return;
+            try
+            {
+                string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
+                var expected = new L2LogHeader
+                {
+                    Generation = header.Generation, BaseLsn = header.CheckpointLsn,
+                    ContainerId = header.ContainerId, DeviceIdentity = _deviceIdentity,
+                    BlockSize = _blockSize, SlotCount = header.SlotCount,
+                };
+                bool appended = false;
+                if (File.Exists(logPath) &&
+                    L2LedgerLog.TryOpenAppend(logPath, expected, out L2LedgerLog? log, out _) && log != null)
+                {
+                    using (log)
+                    {
+                        appended = log.AppendControl(L2LogFrameKind.DataBarrier) &&
+                                   log.AppendControl(L2LogFrameKind.CleanCommit) && log.Flush(true);
+                    }
+                }
+                if (!appended)
+                {
+                    if (!L2LedgerLog.ResetLogFile(logPath, expected, out string resetError))
+                        LogService.DebugFile($"L2 校验：重置 v5 日志为空失败：{resetError}");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"L2 校验：整理 v5 日志状态失败（下次可能仍要求校验）：{ex.Message}");
+            }
+        }
         /// <summary>
         /// 目标盘的**硬拦**审查——全部在"打开任何文件、脱机任何盘"之前完成。三条都必须有：
         ///
@@ -428,9 +465,9 @@ namespace FlyDisk.Engine
 
             byte[] header = new byte[INDEX_HEADER_SIZE];
             fs.ReadExactly(header, 0, INDEX_HEADER_SIZE);
-
+            int version = BitConverter.ToInt32(header, 4);
             if (BitConverter.ToUInt32(header, 0) != INDEX_MAGIC ||
-                BitConverter.ToInt32(header, 4) != INDEX_VERSION)
+                (version != INDEX_VERSION && version != L2LedgerFormat.IndexVersionV4))
                 throw new InvalidOperationException(Locale.T("l2v.err.indexHeaderBad"));
 
             if (!L2IndexHeader.TryRead(header, out L2IndexHeader parsed))
@@ -445,19 +482,9 @@ namespace FlyDisk.Engine
 
             if (blockSize != _blockSize)
                 throw new InvalidOperationException(Locale.T("l2v.err.indexHeaderBad"));
-            // 容器与索引记的槽数**可以不同**：中途缩放过、且那次没正常关服时，容器头已按新容量重写、
-            // 而索引还是更早那次的快照。
-            //  · 索引槽数 ≤ 容器槽数：全部槽都在容器范围内，照常校验；
-            //  · 索引槽数 > 容器槽数：容器**被截断过**（容量改小后按新尺寸重建）。此时仍可校验——
-            //    指向容器范围外的槽按"越界"丢弃（与主装载 TryLoadIndex 的缩容口径一致），
-            //    范围内的槽照常与源盘比对。
-            //    以前这里直接拒绝：于是"一次异常关机 + 容器曾缩容"就只能清空整层缓存
-            //    （真机 2026-12-09 踩到：索引 3 932 160 槽 @4 KiB、容器 1 966 080 槽）。
             if (slotCount <= 0)
                 throw new InvalidOperationException(Locale.T("l2v.err.indexSlotCount", slotCount, _slotCount));
 
-            // **只在"索引比容器大"这一种特征下容忍越界槽**：它是"容器被截断"的签名。
-            // 反方向（索引 ≤ 容器）还出现越界槽号，说明账本正文被改过，仍按损坏拒绝。
             bool tolerateTruncatedSlots = slotCount > _slotCount;
             if (tolerateTruncatedSlots)
             {
@@ -467,8 +494,6 @@ namespace FlyDisk.Engine
             }
             int droppedSlots = 0;
 
-            // 身份戳：索引里记的是"上次正常关服那一刻"的戳，容器头是"上次开机时轮换的"戳。
-            // 两者不符 = **上次没有正常关服**；本次校验干净时由 ConfirmLedger 把状态写回 Clean。
             _indexContainerId = containerId;
             _indexHeaderBytes = header;
             if (containerId != _containerId)
@@ -482,33 +507,22 @@ namespace FlyDisk.Engine
             if (ghostCount < 0 || ghostCount > (long)slotCount * 4)
                 throw new InvalidOperationException(Locale.T("l2v.err.indexGhost", ghostCount, slotCount * 4));
 
-            int usedSlots = mCount;
-            _occupied = usedSlots;
             _generation = generation;
-
-            bool[] slotSeen = new bool[_slotCount];
-            long[] blocks = new long[usedSlots];
-            int[] slots = new int[usedSlots];
-            int n = 0;
-            int maxSlot = -1;     // 账本里用到的最大槽号（用于校验容器是否覆盖到位）
+            var map = new Dictionary<int, long>();
             ulong bodyHash;
-
             using (var body = new HashingStream(fs))
             {
                 using (var br = new BinaryReader(body, Encoding.UTF8, leaveOpen: true))
                 {
-                    // M 环的条目依次登记即可：这里只需要"块号 ↔ 槽号"这张表
                     for (int i = 0; i < mCount; i++)
                     {
                         int slot = br.ReadInt32();
                         long block = br.ReadInt64();
-                        br.ReadByte();   // 标志位（freq / 保留位）：与校验无关
-
+                        byte flags = br.ReadByte();
                         if (slot < 0)
                             throw new InvalidOperationException(Locale.T("l2v.err.indexSlotOutOfRange", slot));
                         if (slot >= _slotCount)
                         {
-                            // 越界槽：只有"容器被截断"时才容忍（见上面的 tolerateTruncatedSlots）
                             if (!tolerateTruncatedSlots)
                                 throw new InvalidOperationException(Locale.T("l2v.err.indexSlotOutOfRange", slot));
                             droppedSlots++;
@@ -516,40 +530,98 @@ namespace FlyDisk.Engine
                         }
                         if (block < 0)
                             throw new InvalidOperationException(Locale.T("l2v.err.indexBlockInvalid", block));
-                        if (slotSeen[slot])
+                        if (!map.TryAdd(slot, block))
                             throw new InvalidOperationException(Locale.T("l2v.err.indexSlotDup", slot));
-
-                        slotSeen[slot] = true;
-                        if (slot > maxSlot) maxSlot = slot;
-                        blocks[n] = block;
-                        slots[n] = slot;
-                        n++;
                     }
-
-                    // ghost 只有指纹、没有数据 ⇒ 与"数据是否一致"无关，读掉即可（但它参与正文校验和）
                     for (int i = 0; i < ghostCount; i++) br.ReadInt64();
-
                     bodyHash = body.Hash;
                 }
-
-                if (droppedSlots > 0)
-                {
-                    // 截断后只校验容器范围内的槽：把数组收到实际保留的条目数
-                    _occupied = n;
-                    Array.Resize(ref blocks, n);
-                    Array.Resize(ref slots, n);
-                    LogService.DebugFile(
-                        $"L2 校验：丢弃 {droppedSlots} 个越界槽条目（索引 {slotCount} 槽 > 容器 {_slotCount} 槽），" +
-                        $"本次只校验容器范围内的 {n} 块。");
-                }
-
                 byte[] trailer = new byte[8];
                 fs.ReadExactly(trailer, 0, 8);
                 if (BitConverter.ToUInt64(trailer, 0) != bodyHash)
                     throw new InvalidOperationException(Locale.T("l2v.err.indexBodyHash"));
             }
 
-            // 容器必须**覆盖账本用到的每一个槽**（容器按需增长 ⇒ 长度不固定，只校验"够不够用"，见设计文档 §5.5）
+            // W9：v5 检查点之后还可能有 append-only 日志尾部；能读就重放到最终映射，
+            // 日志损坏/缺失时退回“只用检查点”的全量校验路径（丢的是缓存条目，不是数据）。
+            if (version >= 5)
+            {
+                string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
+                if (File.Exists(logPath))
+                {
+                    if (L2LedgerLog.TryReadFile(logPath, out L2LogHeader logHeader, out List<L2LogFrame> frames,
+                            out _, out string logError))
+                    {
+                        var expected = new L2LogHeader
+                        {
+                            Generation = parsed.Generation, BaseLsn = parsed.CheckpointLsn,
+                            ContainerId = parsed.ContainerId, DeviceIdentity = _deviceIdentity,
+                            BlockSize = _blockSize, SlotCount = parsed.SlotCount,
+                        };
+                        if (L2LedgerLog.HeaderMatches(logHeader, expected))
+                        {
+                            foreach (L2LogFrame frame in frames)
+                            {
+                                if (frame.Lsn <= parsed.CheckpointLsn) continue;
+                                if (frame.Kind != L2LogFrameKind.OpBatch) continue;
+                                foreach (L2LogOpData op in frame.Ops)
+                                {
+                                    switch (op.Op)
+                                    {
+                                        case L2LogOp.Insert:
+                                        case L2LogOp.Update:
+                                            if (op.Slot < 0 || op.Slot >= _slotCount)
+                                            {
+                                                if (op.Slot < 0 || !tolerateTruncatedSlots)
+                                                    throw new InvalidOperationException(Locale.T("l2v.err.indexSlotOutOfRange", op.Slot));
+                                                continue;
+                                            }
+                                            if (op.Block < 0)
+                                                throw new InvalidOperationException(Locale.T("l2v.err.indexBlockInvalid", op.Block));
+                                            map[op.Slot] = op.Block;
+                                            break;
+                                        case L2LogOp.Invalidate:
+                                        case L2LogOp.Discard:
+                                            if (op.Slot >= 0 && op.Slot < _slotCount) map.Remove(op.Slot);
+                                            break;
+                                        default:
+                                            break;
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            LogService.DebugFile("L2 校验：日志头与检查点不匹配，退回仅校验检查点");
+                        }
+                    }
+                    else
+                    {
+                        LogService.DebugFile($"L2 校验：日志不可用（{logError}），退回仅校验检查点");
+                    }
+                }
+            }
+
+            int count = map.Count;
+            _occupied = count;
+            long[] blocks = new long[count];
+            int[] slots = new int[count];
+            int n = 0;
+            int maxSlot = -1;
+            foreach (var kv in map)
+            {
+                slots[n] = kv.Key;
+                blocks[n] = kv.Value;
+                if (kv.Key > maxSlot) maxSlot = kv.Key;
+                n++;
+            }
+            if (droppedSlots > 0)
+            {
+                LogService.DebugFile(
+                    $"L2 校验：丢弃 {droppedSlots} 个越界槽条目（索引 {slotCount} 槽 > 容器 {_slotCount} 槽），" +
+                    $"本次只校验容器范围内的 {count} 块。");
+            }
+
             long needed = (long)(maxSlot + 2) * _blockSize;
             if (_container.Length < needed)
             {
@@ -560,10 +632,6 @@ namespace FlyDisk.Engine
             _blocks = blocks;
             _slots = slots;
         }
-
-        /// <summary>
-        /// 按块号升序排序，并剔除两类没有真值可比的条目：越界块号（盘容量变过）、重复块号（账本损坏）。
-        /// </summary>
         private void FilterAndSortBlocks()
         {
             if (_blocks.Length == 0) return;

@@ -70,6 +70,12 @@ namespace FlyDisk
                     // 闸已拿下：此刻没人在用，可以安全删缓存内容
                     if (File.Exists(cache.ContainerPath)) File.Delete(cache.ContainerPath);
                     if (File.Exists(cache.IndexPath)) File.Delete(cache.IndexPath);
+                    // W9：日志文件同属缓存账本，清空时一起删除；wb.journal 仍绝不触碰。
+                    foreach (string extra in new[] { L2LedgerFormat.LogFileName, L2LedgerFormat.LogTempFileName })
+                    {
+                        string p = Path.Combine(cache.Directory, extra);
+                        if (File.Exists(p)) File.Delete(p);
+                    }
                     // W8.2-1：**绝不删除/修改 wb.journal**（它不属于“可清空的缓存内容”）。
                 }
             }

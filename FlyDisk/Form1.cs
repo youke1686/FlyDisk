@@ -2342,7 +2342,8 @@ namespace FlyDisk
                 bool bypassEligible = false;
                 string untrusted = string.Empty;
 
-                if (probe.Status == L2LedgerStatus.Clean)
+                // W9：Recovered 与 Clean 共用源盘证据门（盘原本联机 / 计数 Unknown/Changed 仍 T6 或中止）。
+                if (probe.Status == L2LedgerStatus.Clean || probe.Status == L2LedgerStatus.Recovered)
                 {
                     L2CounterEvidence evidence = ReadSourceWriteCounterEvidence(probe, diskNumber,
                         out ulong storedWritten, out ulong currentWritten);

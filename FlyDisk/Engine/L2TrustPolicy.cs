@@ -52,7 +52,9 @@ namespace FlyDisk.Engine
                 return new L2TrustDecision { ReasonKey = "engine.start.l2LedgerStale", BypassEligible = false };
             if (status == L2LedgerStatus.Dirty)
                 return new L2TrustDecision { ReasonKey = "engine.l2.stampMismatch", BypassEligible = false };
-            if (status != L2LedgerStatus.Clean)
+            // W9：Recovered = 检查点+日志尾部完整但没有 Clean 提交；与 Clean 走同一套源盘证据门，
+            // 盘原本联机 / SMART 计数 Unknown/Changed 仍 fail-closed（不绕过 W8.2-3）。
+            if (status != L2LedgerStatus.Clean && status != L2LedgerStatus.Recovered)
                 return new L2TrustDecision { ReasonKey = "engine.l2.ledgerInconsistent", BypassEligible = false };
 
             if (source.WasOnline)
