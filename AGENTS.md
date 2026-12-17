@@ -18,6 +18,7 @@
 - **0.9.0-beta 文档面（2026-12-16）**：README / README_en 重写并换新跑分截图，新增 `docs/教程_5分钟上手.md` 与 `docs/发布说明_v0.9.0-beta.md`，`TODO.md` 按剩余事项重写，读缓存 `原理演示.html` 补 L1/L2 标签与入口，新增 `原理演示_写入.html`；`UpdateService` 的版本与仓库地址改为 `XuanJade/HDD-Supercharger`；`FlyDisk.csproj` 版本升至 `0.9.0-beta`；帮助文档修正“只支持读缓存”等旧文案。测试 593/593。
 - **静态测试 593/593 通过**（2026-12-16：W8.3 新增 36 项；含 W8.2-4 K 停止安全门 22 项与 B-1/C-6 16 项；既有环境用例「缓冲排空后快路恢复」在系统内存越过 95% 水位时仍可能失败，以最新 RESULT 为准）。
 - **启动兜底修复 + 启动冒烟（2026-12-17）**：`Program.Main` 改为顶层 try/catch + `Run()`；`SetUnhandledExceptionMode` / `ThreadException` / `AppDomain.UnhandledException` 提前到 `ApplicationConfiguration.Initialize()` 之后、`UIThemeHelper.Initialize()` 之前（后者在部分机器上会提前建出窗口句柄，原先必抛 `InvalidOperationException` 导致启动即崩）；`ReportCrash` 同时写 `debug-security.log`。新增仓库内 `smoke_startup.ps1`（管理员：启动真实 exe，断言窗口出现且不新增 `crash.log`，自动关闭；`-DryRun` 可非管理员验证路径）。构建 0 错误，593/593。
+- **独立救援工具 FlyDisk.Rescue（2026-12-17）**：新增独立控制台项目 `FlyDisk.Rescue/`（不引用主程序 `FlyDisk.dll` / WinForms / AntdUI，仅依赖 `DiskAccessLibrary.Win32` 与 `ServiceController`）。提供 `--status`（只读状态）、`--restore` / `--cleanup` / `--online`（FlyDisk 运行中拒绝；只清理配置 IQN 会话与门户；联机 `persist=true`）、`--show-commands` / `--check` / `--repair`（默认 `chkdsk /scan`，`/f` 与 `/r` 强确认、拒绝系统盘）、`--self-test`。不改 `wb.journal` / `cache.dat` / `index.bin` / `config.json` / `state.json`；构建 0 错误、自检 26 项通过；**尚未并入发布 zip**。
 - 已完成：W2–W7、W8.0（真机 6 条用例 2026-12-09 全过）、W8.1 的 P0/P1a/P1b-1/无锁队列/发送攒批；远程功能已下线；
   **AntdUI 界面已并回主线（2026-12-14，构建 0 错误、298/298；正式身份 FlyDisk.exe / %ProgramData%\FlyDisk / FlyDisk.SingleInstance）**。
 - **界面重构（2026-12-09，7 项需求）已落地**：左导航 + 右内容区、主页双信息区 + 硬盘温度/状态卡片、机械硬盘小知识、
@@ -225,6 +226,13 @@
 - 计划与决策见 `docs/数据安全收口_施工清单_20261214.md` §3.4（A-2：单写盘路径 + 两个水位 + 三层命令 + 范围化栅栏）；
   W8.1 原施工计划已归档到 `归档/docs_20261214/W8.1_并行target_POC_施工计划_20261214.md`（结论已在本节）。**改这些之前先读它**。
 
+### 2.9 独立救援工具（FlyDisk.Rescue，2026-12-17）
+
+- 定位：主程序起不来/崩溃后，用**不依赖主程序 UI 与引擎程序集**的独立 `FlyDisk.Rescue.exe` 查看状态、清理本程序 iSCSI 残留、联机被脱机的目标盘；可与 `FlyDisk.exe` 放在同一目录。
+- 安全边界：FlyDisk.exe 运行中拒绝任何修改操作；只清理 `.TargetIqn` 对应的会话（含 `-2`、`-3` 后缀）和 `.ListenAddress`:`ListenPort` + 0..15 门户；联机只调用 `IOCTL_DISK_SET_DISK_ATTRIBUTES` 的 ONLINE 位且 `persist=true`，绝不做脱机/独占打开；不修改 `wb.journal` / `cache.dat` / `index.bin` / `config.json` / `state.json`。
+- 诊断与修复：`--status` 只读探测磁盘/卷脏标志/BitLocker/历史目标盘/活动会话/journal/日志；`--check` 运行 `fsutil dirty query` + `chkdsk /scan`；`--repair` 运行 `/f`（`--deep` 为 `/r`），必须显式确认且拒绝系统盘。发现大于 64 B 的 `wb.journal` 时强警告但不处理，建议先启动 FlyDisk 走日志流程。
+- 构建/自检见 §4.2；发布打包尚未并入双 zip（主程序当前自包含单文件，救援 exe 需单独 publish 或改共享运行时目录布局）。
+
 ---
 
 ## 三、目录结构（实际）
@@ -254,6 +262,7 @@ D:\机械增压\FlyDisk\
 │   ├── 测试报告/W8.1/                    # 基准原始输出（本机数据，不进 git）
 │   └── 未启用-开机自动化/
 ├── FlyDisk.ISCSI/          # W6-1 fork：ISCSI/ + Utilities/，LGPL-3.0
+├── FlyDisk.Rescue/        # 独立救援工具（控制台；不引用主程序 UI/引擎）
 ├── FlyDisk/                # 主程序 + 引擎
 │   ├── FlyDisk.slnx / FlyDisk.csproj / app.manifest
 │   ├── Form1.cs / Settings.cs / Inspector.cs / PickerForm.cs / L2Manage.cs / ModeManage.cs
@@ -296,6 +305,9 @@ D:\机械增压\FlyDisk\
 - 基准：`w81_bench.ps1 -Drive <盘符> -SizeMB 64 -Tag hit-on`（diskspd QD 扫描，结果落 `docs/测试报告/W8.1`）。
 - 启动冒烟（管理员 PowerShell；只启动程序并等待窗口，不会点“启动加速”或动任何盘）：
   `D:\机械增压\FlyDisk\smoke_startup.ps1`；非管理员可先 `-DryRun` 验证 exe 路径。
+- 救援工具构建 / 自检（`--self-test` 非管理员可跑；真实磁盘操作需管理员运行 exe）：
+  `dotnet build "D:\机械增压\FlyDisk\FlyDisk.Rescue\FlyDisk.Rescue.csproj" -c Debug -o "D:\机械增压\_build\Rescue" --nologo`
+  `dotnet "D:\机械增压\_build\Rescue\FlyDisk.Rescue.dll" --self-test`
 - **测量口径（2026-12-08 踩过坑）**：`-WarmSeconds` **绝不能设 0**。QD1 下 10 秒只读约 9 MB，16 MiB 工作集热不起来，测到的是冷读盘（4K 4.3 ms/次 ≈ 231 IOPS），曾被误判成"代码回归"并回退了一次改动。基线一律 `-WarmSeconds 3`（diskspd 64K 顺序 `-Sh`），同一文件 `-ReuseFile`，三遍取中位。
 - 改核心路径（L1/L2/写回/停止/克隆盘）必须补测试并跑全量；不要只跑单个场景。
 
