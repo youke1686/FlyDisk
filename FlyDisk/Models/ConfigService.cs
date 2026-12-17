@@ -81,10 +81,16 @@ namespace FlyDisk.Models
         {
             notice = string.Empty;
             if (config.SchemaVersion == ServiceConstants.ConfigSchemaVersion) return false;
-            if (config.SchemaVersion == 2 && ServiceConstants.ConfigSchemaVersion == 3)
+            // 2026-12-17 L1 方案 A：v2/v3 旧配置迁移到 v4，默认关闭 L1 读缓存与 L2→L1 预热；
+            // 其它用户配置（盘、L2、模式、阈值等）原样保留。既有 config.json 曾把旧默认 true
+            // 显式写入，只有提升版本并迁移才能让方案 A 对老用户生效。
+            if (config.SchemaVersion == 2 || config.SchemaVersion == 3)
             {
+                int oldVersion = config.SchemaVersion;
                 config.SchemaVersion = ServiceConstants.ConfigSchemaVersion;
-                notice = "config.json 已从版本 2 迁移到 3（保留原配置；L1 默认硬上限为物理内存 25%）";
+                config.EnableMemoryCache = false;
+                config.EnablePreheat = false;
+                notice = $"config.json 已从版本 {oldVersion} 迁移到 {ServiceConstants.ConfigSchemaVersion}（采用 L1 方案 A：默认关闭 L1 读缓存与预热，其它配置保留）";
                 return true;
             }
             return false;

@@ -254,13 +254,15 @@ namespace FlyDisk.Models
         // ===== L1 内存缓存 =====
 
         /// <summary>是否启用内存缓存（关闭后仅透传）</summary>
-        public bool EnableMemoryCache { get; set; } = true;
+        // 2026-12-17 采用 L1 方案 A：默认关闭 L1 读缓存（仍保留 RAM 写回缓冲 / 写回日志 / L2）。
+        public bool EnableMemoryCache { get; set; } = false;
 
         /// <summary>
         /// 是否允许启动后预热：把 L2 中访问频次 ≥2 的块读回 L1（**默认不读源盘**）。
         /// 只有极速模式的盘会真正启用；安全模式始终不预热。独立于 L2 开关。
         /// </summary>
-        public bool EnablePreheat { get; set; } = true;
+        // L1 默认关闭后预热不再默认开启；用户手动启用 L1 + 预热时才生效。
+        public bool EnablePreheat { get; set; } = false;
 
         /// <summary>预热开始前的延迟（秒）：避开登录/启动高峰。0 = 立即开始。</summary>
         public int PreheatDelaySeconds { get; set; } = 10;

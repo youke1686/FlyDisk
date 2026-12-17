@@ -783,7 +783,7 @@
   "dialog.writebackDegraded": "Write-Back Path Degraded",
   "dialog.continueAnyway": "Start anyway",
   "dialog.configUpgraded": "Configuration Upgraded",
-  "main.msg.configUpgraded": "config.json has been migrated from the previous version while preserving existing settings.\r\n\r\nNote: the L1 in-memory cache now defaults to a hard cap of 25% of physical memory (minimum 256 MiB; L1MaxBytes=0 means automatic).\r\nAdjust L1MaxBytes in config.json if needed (-1 = watermark-only, no hard cap).\r\n\r\nExisting disk, L2 and mode entries were preserved.",
+  "main.msg.configUpgraded": "config.json has been migrated from the previous version while preserving existing settings.\r\n\r\nNote: L1 Option A is now adopted by default, so the L1 read cache and L2-to-L1 preheat are turned off (you can re-enable them in Settings).\r\nWhen enabled, the L1 hard cap still defaults to 25% of physical memory (minimum 256 MiB; L1MaxBytes=0 means automatic, -1 means watermark-only).\r\n\r\nExisting disk, L2 and mode entries were preserved.",
   "dialog.speedNoProtection": "Speed Mode Without Power-Loss Protection",
   "main.msg.speedNoProtection": "The following disks will start in Speed mode without power-loss protection:\r\n{0}\r\n\r\nWrites are acknowledged to Windows first, then merged to disk from the RAM write-back window (default 2 seconds).\r\n\r\n⚠️ If power is lost, the system bluescreens, or the process is force-killed between flushes, acknowledged writes in the window will be lost and files may be corrupted.\r\n\r\nStart anyway?",
   "main.msg.speedNoProtectionNoL2": "no usable L2 (pure RAM write-back, no power-loss protection)",

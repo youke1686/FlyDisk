@@ -287,7 +287,7 @@ namespace FlyDisk.Models
                 SsdGhostFraction = 2.0,
                 StreamBypass = true,
                 StreamSampleEvery = 16,
-                PreheatEnabled = config.EnablePreheat && entry.PreheatEnabled && config.PreheatRateMBps > 0,
+                PreheatEnabled = config.EnableMemoryCache && config.EnablePreheat && entry.PreheatEnabled && config.PreheatRateMBps > 0,
                 PreheatDelaySeconds = Math.Clamp(config.PreheatDelaySeconds, 0, 3600),
                 PreheatRateMBps = Math.Clamp(config.PreheatRateMBps, 0, 10000),
                 ReadAround = true,

@@ -627,11 +627,11 @@
 
 <h3>基础</h3>
 <ul>
-    <li><strong>启用 L1 缓存</strong>：默认<strong>开启</strong>。关掉后不再用 L1 缓存，不影响 L2。</li>
+    <li><strong>启用 L1 缓存</strong>：默认<strong>关闭</strong>（2026-12 起采用 L1 方案 A；旧配置升级时会自动关闭并提示）。开启后使用内存 L1 读缓存与预热；关闭不影响 L2、RAM 写回缓冲与写回日志。</li>
     <li><strong>开始淘汰阈值（整机内存使用率）</strong>：默认 <code>80%</code>。系统内存使用率超过它时，开始淘汰冷块以释放内存。</li>
     <li><strong>停止缓存阈值（整机内存使用率）</strong>：默认 <code>90%</code>。若数据量过大无法及时淘汰，超过它时暂停接受新的缓存数据。需保持「淘汰 &lt; 停止」。</li>
     <li><strong>L1 上限</strong>：L1 最多占用的内存。<code>0</code> = 自动取物理内存的 <code>25%</code>（最低 256 MiB）；也可填一个 GiB 值。勾选「按水位（不限）」则取消硬上限，只按上面两条水位淘汰。上限约束的是已分配的 Slab，调整后下次启动生效。旧版 config.json 升级时会保留原配置并提示这一默认值。</li>
-    <li><strong>启动后预热</strong>：默认开启，只对<strong>极速模式</strong>生效。启动后延迟 10 秒，优先取 L2 中访问过两次以上的热块；若没有则优先取访问过一次的块（freq≥1），仍没有（第一遍刚写满 L2）才退化为全部已填充块，且上限为 min(1M 块, L1 容量的 1/4)。按约 100 MB/s 顺序读回 L1；<strong>只读 L2，不回源盘、不写 L2</strong>。安全模式始终不预热；状态栏显示“预热 x%”，停止加速即可取消。</li>
+    <li><strong>启动后预热</strong>：默认关闭（且仅在启用 L1 缓存时可用），只对<strong>极速模式</strong>生效。启动后延迟 10 秒，优先取 L2 中访问过两次以上的热块；若没有则优先取访问过一次的块（freq≥1），仍没有（第一遍刚写满 L2）才退化为全部已填充块，且上限为 min(1M 块, L1 容量的 1/4)。按约 100 MB/s 顺序读回 L1；<strong>只读 L2，不回源盘、不写 L2</strong>。安全模式始终不预热；状态栏显示“预热 x%”，停止加速即可取消。</li>
     <li><strong>L2 摘要 + 「L2 管理」</strong>：这里只显示"已为几块盘配置 L2、合计上限"，具体的 L2 所在卷与上限在「L2 管理」里按盘维护（见下）。</li>
     <li><strong>「模式管理」</strong>：与 L2 管理并排，按盘选择安全 / 极速；它有自己的「确定」，点确定后立即生效并保存，不随设置窗口的「取消」回滚。</li>
     <li><strong>预计额外内存</strong>：除了缓存占用的部分外，为了加速所必须的内存占用。调整参数时请避免这个数字占用你的太多内存。由于实际使用时缓存会动态变化等，计算结果仅供参考。</li>
@@ -1064,11 +1064,11 @@
 
 <h3>Basic</h3>
 <ul>
-    <li><strong>Enable L1 cache</strong>: <strong>on</strong> by default. Turning it off stops using the L1 cache; it does not affect L2.</li>
+    <li><strong>Enable L1 cache</strong>: <strong>off</strong> by default (L1 Option A adopted in Dec 2026; existing configs are migrated off with a notice). Turning it on enables the in-memory L1 read cache and preheat; turning it off does not affect L2, the RAM write-back buffer, or the write-back journal.</li>
     <li><strong>Eviction start threshold (overall system memory usage)</strong>: default <code>80%</code>. When system memory usage exceeds it, cold blocks start being evicted to free memory.</li>
     <li><strong>Stop caching threshold (overall system memory usage)</strong>: default <code>90%</code>. If too much data cannot be evicted in time and usage exceeds it, new cache data stops being accepted. Keep "eviction &lt; stop".</li>
     <li><strong>L1 limit</strong>: maximum memory L1 may use. <code>0</code> = automatic 25% of physical RAM (minimum 256 MiB), or enter a GiB value. Tick "Watermark only (no cap)" to remove the hard cap and rely on the two watermarks above. The cap applies to allocated Slabs and takes effect on the next start. When upgrading an old config.json, existing settings are preserved and this default is explained once.</li>
-    <li><strong>Preheat after start</strong>: enabled by default and applies to <strong>Speed mode only</strong>. After a 10 s delay, blocks accessed at least twice in L2 are preferred; if there are none, blocks accessed once (freq≥1) are preferred, and only if those are also absent (L2 was just filled in one pass) are all populated L2 blocks used, capped at min(1M blocks, L1 capacity / 4). They are read back into L1 at about 100 MB/s. <strong>L2 reads only: no source reads, no L2 writes.</strong> Safe mode never preheats; the status bar shows "preheat x%", and stopping acceleration cancels it.</li>
+    <li><strong>Preheat after start</strong>: disabled by default (and only available when L1 cache is enabled), and applies to <strong>Speed mode only</strong>. After a 10 s delay, blocks accessed at least twice in L2 are preferred; if there are none, blocks accessed once (freq≥1) are preferred, and only if those are also absent (L2 was just filled in one pass) are all populated L2 blocks used, capped at min(1M blocks, L1 capacity / 4). They are read back into L1 at about 100 MB/s. <strong>L2 reads only: no source reads, no L2 writes.</strong> Safe mode never preheats; the status bar shows "preheat x%", and stopping acceleration cancels it.</li>
     <li><strong>L2 summary + "L2 Management"</strong>: only shows how many disks have L2 configured and their total limit; per-disk volumes and limits are maintained in "L2 Management" (see below).</li>
     <li><strong>"Mode Management"</strong>: next to L2 Management; choose Safe / Speed per disk. It has its own "OK" which applies and saves immediately; cancelling Settings does not roll it back.</li>
     <li><strong>Estimated extra memory</strong>: memory required for acceleration in addition to the cache itself. Avoid letting this number take too much of your RAM; actual cache usage changes dynamically, so the result is only an estimate.</li>
