@@ -60,11 +60,11 @@ To games and Windows itself it remains a normal local disk enumerated by `disk.s
 
 ## Features
 
-- **L1 memory cache** — unmanaged memory pool with LRU eviction; default hard cap is 25% of physical RAM (minimum 256 MiB, adjustable via `L1MaxBytes` in `config.json`).
-- **L2 SSD cache** — stored on another drive, **survives reboots**; the index is written only on a clean stop, and after an unclean shutdown the cache must be verified or cleared instead of being trusted blindly.
+- **L1 memory cache (off by default, can be enabled)** — unmanaged memory pool with LRU eviction; when enabled, the default hard cap is 25% of physical RAM (minimum 256 MiB, adjustable via `L1MaxBytes` in `config.json`). By default FlyDisk uses only the L2 read cache plus the RAM write-back buffer/journal; existing configs are migrated to SchemaVersion 4 with L1/preheat turned off and a one-time notice.
+- **L2 SSD cache** — stored on another drive, **survives reboots**; v5 checkpoint + append-only metadata log allow incremental crash replay (still gated by offline/SMART write-counter trust; otherwise verify/clear/abort), never blindly trusting old cache.
 - **Three write modes per disk** — Safe (write-through), Speed (RAM write-back with 2-second coalescing window), and Speed · Power-loss protection (write-ahead journal on L2). See [Which mode to choose](#which-mode-to-choose).
 - **Parallel iSCSI path** — multiple read workers, strictly ordered writes and FLUSH, and a lock-free fast path for pure L1 hits.
-- **Startup preheat** — in Speed mode, about 10 s after start, hot L2 blocks are read back into L1 at roughly 100 MB/s.
+- **Startup preheat (off by default)** — when L1 and preheat are manually enabled, Speed mode reads hot L2 blocks back into L1 about 10 s after start at roughly 100 MB/s.
 - **Safety valves** — stop safety gate, dual-write guard, write-back journal, fail-closed L2 ledger checks, dirty-ledger marking on force stop, and a shutdown flush fallback. Beta software is not bug-free, but the design prefers "refuse when unsure" over silent corruption.
 - **Modern desktop UI** — AntdUI, light/dark themes, Chinese/English UI; disk temperature / SMART cards, quick benchmark, detailed report, re-online page, per-disk mode manager, L2 manager, open-handle scan, and optional auto-start on sign-in (starts the app only, not acceleration).
 
