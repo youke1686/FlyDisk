@@ -15,21 +15,71 @@
 // You should have received a copy of the GNU General Public License
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
 
-using FlyDisk.Theming;
-
 namespace FlyDisk.Models
 {
-    /// <summary>写回日志的处理指令（启动前预检由用户选择；W8.2-1 fail-closed）。</summary>
-    public enum JournalDirective
+    /// <summary>
+    /// 一块盘的 L2 配置（阶段 3 起）：每块盘自己的 L2 卷与容量上限。
+    /// 同一条目且 <see cref="Enabled"/> = 这块盘参与 L2；停用只表示"本次不用 L2"，缓存文件保留。
+    /// `CacheVolume` 为空或 `MaxBytes &lt;= 0` = 配置不完整，启动时会被拒绝
+    /// （「L2 管理」允许先留空保存，但绝不静默当成"不启用"）。
+    ///
+    /// **只放用户可以手改的东西**：派生数据（设备身份散列、扇区快照）放在 <see cref="AppState"/>。
+    /// </summary>
+    public sealed class L2DiskConfig
     {
-        /// <summary>未选择：若存在非空日志，引擎拒绝启动。</summary>
-        None = 0,
-        /// <summary>重放日志到源盘。</summary>
-        Replay = 1,
-        /// <summary>忽略并删除日志（界面必须完成二次强确认）。</summary>
-        Ignore = 2,
-        /// <summary>先终止本次启动，不动日志。</summary>
-        Abort = 3,
+        /// <summary>盘身份串（`型号|序列号`）——与 <c>PhysicalDiskHandle.DescribeIdentity</c> 同口径</summary>
+        public string DiskIdentity { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 是否启用 L2。默认 true（旧 config.json 没有这个字段时保持原有行为）；
+        /// false = 只用 L1，缓存文件与账本保留，但本次加速会让账本失效（启动前会询问）。
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>L2 缓存卷（存盘符，如 "D:"；空 = 不启用）</summary>
+        public string CacheVolume { get; set; } = string.Empty;
+
+        /// <summary>该盘的 L2 容量上限（字节）</summary>
+        public long MaxBytes { get; set; } = DefaultMaxBytes;
+
+        /// <summary>默认上限：8 GiB（回收条目时容器头读不出槽数就用它）</summary>
+        public const long DefaultMaxBytes = 8L * 1024 * 1024 * 1024;
+
+        /// <summary>
+        /// 一个缓存块包含几个**逻辑扇区**（块字节数 = 该盘扇区大小 × 它）。
+        /// **0 = 未设置**：按最小块（`ceil(4096 / 扇区)` 个扇区）处理——旧配置没有这个字段时即为此值，
+        /// 512 扇区盘等价于 8、4Kn 盘等价于 1，与旧行为一致。
+        /// 该值在「L2 管理」里维护：存在可识别容器后只读（块大小锁定）。
+        /// </summary>
+        public int SectorsPerBlock { get; set; }
+
+        /// <summary>
+        /// **运行期派生数据**（不写 config.json；由 <see cref="StateService"/> 从 state.json 灌入）：
+        /// 设备身份散列，用于拼缓存目录名与匹配扫描结果。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public long OwnerHash { get; set; }
+
+        /// <summary>
+        /// **运行期派生数据**（不写 config.json；由 <see cref="StateService"/> 从 state.json 灌入）：
+        /// 逻辑扇区大小快照，盘没接上时用于估算块大小。
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int BytesPerSector { get; set; }
+
+        /// <summary>逐字段深拷贝（全部是字符串 / 值类型，浅拷贝即深拷贝）</summary>
+        public L2DiskConfig Clone() => (L2DiskConfig)MemberwiseClone();
+
+        /// <summary>找到这块盘的配置条目；没有返回 null</summary>
+        public static L2DiskConfig? Find(List<L2DiskConfig> list, string diskIdentity)
+        {
+            if (string.IsNullOrEmpty(diskIdentity)) return null;
+            foreach (L2DiskConfig entry in list)
+            {
+                if (string.Equals(entry.DiskIdentity, diskIdentity, StringComparison.Ordinal)) return entry;
+            }
+            return null;
+        }
     }
 
     /// <summary>
@@ -51,43 +101,22 @@ namespace FlyDisk.Models
 
         /// <summary>
         /// **运行期**块几何（不落盘）。由 `Form1.BuildSessionConfig` 按"该盘的 L2 条目 + 源盘扇区"算好后
-        /// 随会话副本一起交给引擎与启动前预检；无法推导时由引擎按最小块自行兜底，可能为 null。
+        /// 随会话副本一起交给引擎与启动前预检；远程形态由引擎按最小块自行推导，可能为 null。
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public BlockGeometry? RuntimeGeometry { get; set; }
 
-        /// <summary>运行期：本次会话的 L2 缓存目录（由 Form1 按缓存卷 + 盘身份推导后填入）</summary>
+        /// <summary>运行期：本次会话是否使用 L2（由每盘 L2 条目 / 远程旧字段解析后填入）</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool EnableSsdCache { get; set; }
+
+        /// <summary>运行期：本次会话的 L2 缓存目录</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public string SsdCachePath { get; set; } = string.Empty;
 
-        /// <summary>
-        /// **运行期**：本次会话的模式策略（不落盘）。由 `Form1.BuildSessionConfig` 在会话创建时
-        /// 按该盘的 `DiskModes` 条目解析一次；P0-PR1 只用于诊断日志，PR2 起才由引擎消费。
-        /// 无策略时由引擎回落安全模式。
-        /// </summary>
+        /// <summary>运行期：本次会话的 L2 容量上限（字节）</summary>
         [System.Text.Json.Serialization.JsonIgnore]
-        public CachePolicy? RuntimePolicy { get; set; }
-
-        /// <summary>
-        /// **运行期**：启动预检里用户对非空写回日志作出的选择（W8.2-1）。
-        /// 默认 <see cref="JournalDirective.None"/>；引擎发现非空日志而这里没有明确选择时
-        /// **fail-closed 拒绝启动**，绝不静默重放。不写 config.json。
-        /// </summary>
-        [System.Text.Json.Serialization.JsonIgnore]
-        public JournalDirective JournalDirective { get; set; } = JournalDirective.None;
-
-        /// <summary>
-        /// **运行期**：定位残留 <c>wb.journal</c> 的候选卷（来自 L2 缓存卷）。不写 config.json。
-        /// </summary>
-        [System.Text.Json.Serialization.JsonIgnore]
-        public List<string> RuntimeJournalVolumes { get; set; } = new();
-
-        /// <summary>
-        /// **运行期**：额外的候选缓存目录（每个目录下直接找 wb.journal）。生产路径由卷 + 身份散列拼出目录；
-        /// 该字段用于测试与显式目录定位，不写 config.json。
-        /// </summary>
-        [System.Text.Json.Serialization.JsonIgnore]
-        public List<string> RuntimeJournalCacheDirectories { get; set; } = new();
+        public long SsdCacheMaxBytes { get; set; } = L2DiskConfig.DefaultMaxBytes;
 
         // ===== 界面 =====
 
@@ -98,11 +127,19 @@ namespace FlyDisk.Models
         public string Language { get; set; } = string.Empty;
 
         /// <summary>
-        /// 停止加速成功后是否**对所有盘**自动联机（需求 2，默认关）。
-        /// 关 = 现状：只有未使用 L2 的盘自动联机，用了 L2 的盘保持脱机（跨重启账本才敢采信）；
-        /// 开 = 连用 L2 的盘也联机，代价是下次加速时这份缓存会被判过期、要先校验（界面会红字警告）。
+        /// 是否在启动加速时用 iSCSI 发起端**自动登录**目标。
+        /// 关闭后：引擎照常起 target / 建 LUN，但不做自动登录，由用户手动挂载。
         /// </summary>
-        public bool AutoReonlineAfterStop { get; set; }
+        public bool EnableAutoIscsiLogin { get; set; } = true;
+
+        /// <summary>
+        /// **隐藏开关**：是否在"账本不可信"的提示里额外显示「无视风险启动」。
+        ///
+        /// 默认 false，界面**不提供**打开入口——必须手动编辑 config.json 才能开启；
+        /// 开启后首次启动还会弹一次风险确认（见 <c>RiskBypassForm</c>）。
+        /// 只对"盘启动时联机 / 计数变化 / 计数不可读"生效，不覆盖"上次没正常关服"。
+        /// </summary>
+        public bool AllowRiskBypass { get; set; }
 
         // ===== 目标设备（iSCSI target）=====
 
@@ -115,46 +152,24 @@ namespace FlyDisk.Models
         /// <summary>监听端口（iSCSI 标准端口 3260）</summary>
         public int ListenPort { get; set; } = 3260;
 
-        // ===== 双模式（每盘）=====
+        // ===== 远程形态 =====
 
-        /// <summary>
-        /// **每块盘**的模式配置（`DiskModeConfig`）：盘身份 + safe/speed + 日志写回 + 写回窗口。
-        /// 没有条目的盘 = 安全模式；程序不会为未配置的盘自动写条目。
-        /// 旧 config.json 没有这个字段 ⇒ 空列表 ⇒ 全部安全模式；**不升 SchemaVersion**。
-        /// </summary>
-        public List<DiskModeConfig> DiskModes { get; set; } = new();
+        /// <summary>开放远程服务时的监听端口（默认 10808）。与 iSCSI 的 ListenPort 是两个独立端口</summary>
+        public int RemoteListenPort { get; set; } = 10808;
+
+        /// <summary>上次配对的对端地址（`主机:端口`）——只是地址输入框的记忆</summary>
+        public string RemotePeerAddress { get; set; } = string.Empty;
 
         // ===== L1 内存缓存 =====
 
         /// <summary>是否启用内存缓存（关闭后仅透传）</summary>
-        // 2026-12-19 减法版：恢复默认开启（此前 fork 的 L1 方案 A 曾默认关闭）。
         public bool EnableMemoryCache { get; set; } = true;
-
-        /// <summary>
-        /// 是否允许启动后预热：把 L2 中访问频次 ≥2 的块读回 L1（**默认不读源盘**）。
-        /// 只有极速模式的盘会真正启用；安全模式始终不预热。独立于 L2 开关。
-        /// </summary>
-        // 减法版强制安全模式 ⇒ 预热实际不会运行（配置字段保留，供将来恢复极速档时使用）。
-        public bool EnablePreheat { get; set; } = false;
-
-        /// <summary>预热开始前的延迟（秒）：避开登录/启动高峰。0 = 立即开始。</summary>
-        public int PreheatDelaySeconds { get; set; } = 10;
-
-        /// <summary>预热限速（MB/s，10 进制）；0 = 不预热（当作总开关关闭）。</summary>
-        public int PreheatRateMBps { get; set; } = 100;
 
         /// <summary>开始淘汰的系统内存占用比例（达到后不再扩池，改为按 LRU 回收最冷的块）</summary>
         public double EvictionThreshold { get; set; } = 0.8;
 
         /// <summary>停止缓存的系统内存占用比例（越过该水位后不再接纳新数据）</summary>
         public double StopCachingThreshold { get; set; } = 0.9;
-
-        /// <summary>
-        /// L1 的**硬上限**（字节）。**0 = 自动**（物理内存的 25%，最低 256 MiB）；
-        /// **-1 = 不设硬上限**，只按 <see cref="EvictionThreshold"/> / <see cref="StopCachingThreshold"/> 水位；
-        /// 正数 = 用户指定的上限。旧配置没有该字段 ⇒ 0 ⇒ 自动 25%，避免 L1 一路吃到系统内存 90%。
-        /// </summary>
-        public long L1MaxBytes { get; set; }
 
         /// <summary>淘汰时间轮窗口（秒）：超过该窗口未被命中的块归入"冷尾"，优先被淘汰</summary>
         public int EvictionWindowSeconds { get; set; } = 3600;
@@ -167,17 +182,12 @@ namespace FlyDisk.Models
 
         // ===== SSD 二级缓存（L2）=====
 
-        /// <summary>默认 L2 容量上限：8 GiB</summary>
-        public const long DefaultL2MaxBytes = 8L * 1024 * 1024 * 1024;
-
-        /// <summary>是否启用 SSD 二级缓存（L2）。关闭时只用 L1 + 写透传。</summary>
-        public bool EnableSsdCache { get; set; }
-
-        /// <summary>L2 缓存卷（盘符根，如 "D:"；启用时为空 = 配置不完整，启动前拦截）</summary>
-        public string SsdCacheVolume { get; set; } = string.Empty;
-
-        /// <summary>L2 容量上限（字节，默认 8 GiB）</summary>
-        public long SsdCacheMaxBytes { get; set; } = DefaultL2MaxBytes;
+        /// <summary>
+        /// **每块盘各自的 L2 配置**：盘身份 + 该盘选的 L2 卷 + 容量上限 + 每块扇区数。
+        /// 没有条目的盘 = 不启用 L2；条目存在但 `CacheVolume` 为空（或 `MaxBytes &lt;= 0`）= **配置不完整**，
+        /// 启动前统一拦截，不会静默跳过。
+        /// </summary>
+        public List<L2DiskConfig> L2Disks { get; set; } = new();
 
         /// <summary>L2 的 ghost 条目数相对 M 的倍率（默认 1.0；只存块号，无数据）</summary>
         public double SsdCacheGhostFraction { get; set; } = 1.0;
@@ -194,9 +204,5 @@ namespace FlyDisk.Models
         /// 诊断开关：逐笔高频痕迹是否落盘。默认 false；失败 / 探针行始终落盘。
         /// </summary>
         public bool TraceFileLogging { get; set; } = false;
-
-        /// <summary>W8.2-6：正常停止 drain 写回缓冲的单轮超时（毫秒，默认 60 s，可配置）。</summary>
-        public int DrainTimeoutMs { get; set; } = 60000;
-
     }
 }

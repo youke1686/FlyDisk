@@ -58,10 +58,6 @@ namespace FlyDisk.Engine
         private const uint ERROR_SUCCESS = 0x00000000;
         private const uint ERROR_INSUFFICIENT_BUFFER = 0x0000007A;   // 122
 
-        // iscsidsc.h / iSCSIErr.h：目标已被另一条 iSCSI 会话登录；门户已存在（重注册时可接受）
-        private const uint ISDSC_TARGET_ALREADY_LOGGED_IN = 0xEFFF003F;
-        private const uint ISDSC_TARGET_PORTAL_ALREADY_EXISTS = 0xEFFF0032;
-
         // 门户注册用"任意发起程序端口"。**值不是 0**（0 会被当成"端口 0"，直接 ERROR_INVALID_PARAMETER=87）：
         // iscsidsc.h 里 ISCSI_ALL_INITIATOR_PORTS / ISCSI_ANY_INITIATOR_PORT 都是 0xFFFFFFFF（即 -1）。
         private const uint ISCSI_ALL_INITIATOR_PORTS = 0xFFFFFFFF;
@@ -212,17 +208,12 @@ namespace FlyDisk.Engine
             }
             steps.Add($"service=ok({serviceDetail})");
 
-            // 新的 TargetService 实例没有上一个实例的 _hasSession；整套重试时，上一次登录
-            // 留下的会话只能靠枚举会话清掉。否则 Login 会直接撞 ISDSC_TARGET_ALREADY_LOGGED_IN。
-            CleanupStale(iqn, address, port);
-
             ISCSI_TARGET_PORTALW portal = BuildPortal(address, port);
             ISCSI_LOGIN_OPTIONS options = BuildLoginOptions();
 
             uint rc = AddIScsiSendTargetPortalW(null, ISCSI_ALL_INITIATOR_PORTS, ref options, 0, ref portal);
             steps.Add($"AddPortal=0x{rc:X8}");
-            // 门户已存在不算失败：紧接着的 Login 若撞 0xEFFF003F，会走下面的"清理 + 重试"分支。
-            if (rc != ERROR_SUCCESS && rc != ISDSC_TARGET_PORTAL_ALREADY_EXISTS)
+            if (rc != ERROR_SUCCESS)
             {
                 detail = $"AddIScsiSendTargetPortalW failed, rc=0x{rc:X8}";
                 LogFailure(iqn, address, port, detail, steps);
@@ -238,35 +229,10 @@ namespace FlyDisk.Engine
             rc = LoginIScsiTargetW(iqn, false, null, ISCSI_ANY_INITIATOR_PORT, ref portal, 0,
                 IntPtr.Zero, ref options, 0, IntPtr.Zero, false, out _session, out _);
             steps.Add($"Login=0x{rc:X8}");
-
-            // 会话清理有时会与上一次登录的登出竞态：再清一次门户/会话，重新注册后重试一次登录。
-            if (rc == ISDSC_TARGET_ALREADY_LOGGED_IN)
-            {
-                LogService.DebugFile(
-                    "iSCSI initiator: target already logged in (stale session), cleanup and retry login once");
-                CleanupStale(iqn, address, port);
-                Thread.Sleep(500);
-
-                uint readdRc = AddIScsiSendTargetPortalW(null, ISCSI_ALL_INITIATOR_PORTS, ref options, 0, ref portal);
-                steps.Add($"AddPortalRetry=0x{readdRc:X8}");
-                if (readdRc == ERROR_SUCCESS || readdRc == ISDSC_TARGET_PORTAL_ALREADY_EXISTS)
-                {
-                    _portal = portal;
-                    _hasPortal = true;
-                    WaitForTarget(iqn, 2000);
-                    rc = LoginIScsiTargetW(iqn, false, null, ISCSI_ANY_INITIATOR_PORT, ref portal, 0,
-                        IntPtr.Zero, ref options, 0, IntPtr.Zero, false, out _session, out _);
-                    steps.Add($"LoginRetry=0x{rc:X8}");
-                }
-            }
-
             if (rc != ERROR_SUCCESS)
             {
                 _session = default;
-                _hasSession = false;
-                detail = rc == ISDSC_TARGET_ALREADY_LOGGED_IN
-                    ? "LoginIScsiTargetW failed: target already logged in (stale session could not be removed), rc=0xEFFF003F"
-                    : $"LoginIScsiTargetW failed, rc=0x{rc:X8}";
+                detail = $"LoginIScsiTargetW failed, rc=0x{rc:X8}";
                 // 登录失败就把刚注册的门户收回，别留脏状态（Disconnect 会处理）
                 Disconnect();
                 LogFailure(iqn, address, port, detail, steps);
@@ -536,7 +502,6 @@ namespace FlyDisk.Engine
             return result;
         }
 
-        /// <summary>目标名是否属于我们要清理的那个 IQN</summary>
         /// <summary>
         /// 目标名是否属于我们要清理的那个 IQN（含多盘会话的 <c>base-2</c>、<c>base-3</c> 后缀）。
         /// </summary>

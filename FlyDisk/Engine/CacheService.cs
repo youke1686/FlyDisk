@@ -82,18 +82,11 @@ namespace FlyDisk.Engine
 
         #region 字段
 
-        // ===== 淘汰参数（时间轮等来自 config.json，阈值来自本次会话的 CachePolicy）=====
+        // ===== 淘汰参数（来自 config.json；当前没有 UI 控件）=====
         private readonly int _windowSeconds;   // 时间轮窗口（环形桶数）
         private readonly int _graceSeconds;    // 宽限桶数：只淘汰至少老了这么多秒的块
         private readonly int _batchBlocks;     // 单次按需淘汰的块数上限
         private readonly bool _evictionEnabled;
-        // 阈值来自本次会话的 CachePolicy（安全模式 = config 现值，极速模式 = 设计 §3.2 的固定值）。
-        // 不在热路径上反复读 config，也避免"数据面各处各解释一次模式"。
-        private readonly double _evictionThreshold;
-        private readonly double _stopCachingThreshold;
-        // L1 硬上限（字节）：0 = 不设上限；正数 = 已分配 Slab 字节不得超过它。由 ResolveL1MaxBytes 算出。
-        private readonly long _l1MaxBytes;
-        private int _l1CapLogged;
 
         // ===== 非托管内存池（按 Slab 分组的空闲链，见 关于内存缓存的进一步讨论.md §6.9/§6.10）=====
         // 为什么不再用"一张全局空闲栈"：整 Slab 空闲时要能把这个 Slab **从流通中隔出来**并还给系统，
@@ -178,7 +171,6 @@ namespace FlyDisk.Engine
         #region 构造与统计
 
         /// <param name="config">配置</param>
-        /// <param name="policy">本次会话的模式策略（由 `Form1.BuildSessionConfig` 按盘解析一次）</param>
         /// <param name="source">
         /// 块源的"身份与形状"（<see cref="BlockSourceInfo"/>）。L2 用它取"设备身份"
         /// （型号 + 序列号 + 容量 + 扇区大小）写进容器头部，防止"换了另一块盘却沿用旧容器"；
@@ -189,14 +181,9 @@ namespace FlyDisk.Engine
         /// **L2 初始化失败会直接抛出**（不再静默降级为"仅 L1"）：用户配了 L2 就必须让他知道它没生效。
         /// 所有"要不要清掉 / 要不要校验"的判定都在 UI 的启动前预检里（见 AGENTS.md §2.3）。
         /// </remarks>
-        public CacheService(DiskConfig config, BlockSourceInfo source, BlockGeometry geometry, CachePolicy policy,
-            IReadOnlyList<BlockRange>? replayInvalidationRanges = null)
+        public CacheService(DiskConfig config, BlockSourceInfo source, BlockGeometry geometry)
         {
             _config = config;
-            _evictionThreshold = policy.EvictionThreshold;
-            _stopCachingThreshold = policy.StopCachingThreshold;
-            long physicalBytes = SystemMemory.TryRead(out MemoryStatus memory) ? (long)memory.TotalPhysicalBytes : 0;
-            _l1MaxBytes = ResolveL1MaxBytes(policy.L1MaxBytes, physicalBytes);
             _blockSize = geometry.BlockSize;
             _slabBytes = geometry.SlabBytes;
             _slotsPerSlab = geometry.SlotsPerSlab;
@@ -209,11 +196,11 @@ namespace FlyDisk.Engine
             _batchBlocks = Clamp(config.EvictionBatchBlocks, 1, MAX_BATCH_BLOCKS);
 
             // 验证阈值设置
-            bool thresholdValid = _evictionThreshold < _stopCachingThreshold;
+            bool thresholdValid = _config.EvictionThreshold < _config.StopCachingThreshold;
             if (!thresholdValid)
             {
                 LogService.DebugFile(
-                    $"CacheService：阈值设置无效（Eviction {_evictionThreshold} >= Stop {_stopCachingThreshold}），缓存功能将受限");
+                    $"CacheService：阈值设置无效（Eviction {_config.EvictionThreshold} >= Stop {_config.StopCachingThreshold}），缓存功能将受限");
             }
 
             // 淘汰与缓存是伴生关系：缓存关掉或阈值无效时都不淘汰
@@ -238,9 +225,8 @@ namespace FlyDisk.Engine
 
             // 这些参数没有 UI 控件，落盘一行留痕，便于事后核对"我改的值到底生效了没有"
             LogService.DebugFile(
-                $"CacheService：模式 {policy.Mode} / 淘汰参数 时间轮窗口 {_windowSeconds} 秒 / 宽限 {_graceSeconds} 秒 / 单批 {_batchBlocks} 块 / " +
-                $"阈值 {_evictionThreshold:P0}→{_stopCachingThreshold:P0} / 淘汰{(_evictionEnabled ? "已启用" : "未启用")} / " +
-                $"L1 上限 {(_l1MaxBytes > 0 ? (_l1MaxBytes / (1024 * 1024)).ToString() + " MiB" : "按水位（不限）")}");
+                $"CacheService：淘汰参数 时间轮窗口 {_windowSeconds} 秒 / 宽限 {_graceSeconds} 秒 / 单批 {_batchBlocks} 块 / " +
+                $"淘汰{(_evictionEnabled ? "已启用" : "未启用")}");
 
             // SSD 二级缓存（L2）：用户配了它，就必须让它真的生效——**初始化失败直接终止启动**，
             // 不再静默降级为"仅 L1"（否则用户以为在加速，其实 L2 根本没上，而且毫不知情）。
@@ -249,30 +235,15 @@ namespace FlyDisk.Engine
             {
                 try
                 {
-                    _ssd = new SsdCacheService(_config, source, geometry, policy);
+                    _ssd = new SsdCacheService(_config, source, geometry);
                 }
                 catch (L2LedgerUnusableException)
                 {
                     throw;   // 账本不可用：原样上抛（消息已本地化，UI 直接展示并引导用户去「管理 L2」）
                 }
-                catch (L2MemoryBudgetException)
-                {
-                    throw;   // 配置过大（W4）：消息已本地化，原样上抛，不包成泛化的初始化失败
-                }
                 catch (Exception ex)
                 {
                     throw new InvalidOperationException(Locale.T("engine.l2.initFailed", ex.Message), ex);
-                }
-            }
-
-            // W8.2-1：写回日志重放/忽略的范围必须在 L1/L2 初始化之后、target 接受命令之前作废，
-            // 否则 L2 里可能留着日志写入之前的旧块，被当成有效数据返回。
-            if (replayInvalidationRanges != null)
-            {
-                foreach (BlockRange range in replayInvalidationRanges)
-                {
-                    if (range.BlockCount <= 0) continue;
-                    InvalidateRange(range.FirstBlock, range.BlockCount);
                 }
             }
 
@@ -288,28 +259,11 @@ namespace FlyDisk.Engine
 
         private static int Clamp(int value, int min, int max) => value < min ? min : (value > max ? max : value);
 
-        /// <summary>
-        /// 把配置里的 L1 上限解析成**实际生效的字节数**：0 = 自动（物理内存 25%，最低 256 MiB）；
-        /// -1 = 不设硬上限（返回 0，只靠水位）；正数 = 用户指定值。
-        /// 读不到物理内存时返回 0（不设上限），绝不因为一次查询失败把缓存整个关掉。
-        /// </summary>
-        public static long ResolveL1MaxBytes(long configuredBytes, long totalPhysicalBytes)
-        {
-            if (configuredBytes < 0) return 0;
-            if (configuredBytes > 0) return configuredBytes;
-            if (totalPhysicalBytes <= 0) return 0;
-
-            const long Minimum = 256L * 1024 * 1024;
-            return Math.Max(Minimum, totalPhysicalBytes / 4);
-        }
-
         /// <summary>当前绝对秒（相对系统启动；int 值域足够运行期使用）</summary>
         private static int NowSeconds() => (int)(Environment.TickCount64 / 1000);
 
         /// <summary>统计信息</summary>
         public long TotalCacheSize => Interlocked.Read(ref _totalSlots) * _blockSize;
-        /// <summary>L1 硬上限字节数（0 = 只按水位，不设硬上限）。</summary>
-        public long L1HardCapBytes => _l1MaxBytes;
         public long UsedSlots => Interlocked.Read(ref _usedSlots);
         public long FreeSlots => Interlocked.Read(ref _totalSlots) - Interlocked.Read(ref _usedSlots);
         public long CachedBlocks => Interlocked.Read(ref _cachedBlocks);
@@ -318,26 +272,6 @@ namespace FlyDisk.Engine
         /// <summary>L2 统计快照（未启用时为 null）</summary>
         public SsdCacheService? SsdCache => _ssd;
 
-        /// <summary>预热候选：L2 中访问频次 ≥ minFreq 的块（构造完成后、target 接受命令前调用）。</summary>
-        public long[] CollectPreheatCandidates(int minFreq = 2)
-            => _ssd?.CollectPreheatCandidates(minFreq) ?? Array.Empty<long>();
-
-        /// <summary>
-        /// 预热一块：L1 命中直接返回；否则只查 L2，命中后仅晋升 L1（**不写 L2、不回源**）。
-        /// 由 <see cref="CachedPhysicalDisk"/> 在 IO 锁内调用，与 SCSI 命令串行。
-        /// </summary>
-        public bool TryPreheatBlock(long blockIndex, byte[] buffer, int offset)
-        {
-            if (!_config.EnableMemoryCache) return false;
-            if (InternalTryGetBlock(blockIndex, buffer, offset)) return true;
-
-            // touch:false = 预热不更新 L2 的 freq/ghost/访问计数，也不写容器；
-            // 否则停服落账本时会把预热当成真实访问，违反“预热不写 L2”的验收口径。
-            if (_ssd == null || !_ssd.TryRead(blockIndex, buffer, offset, touch: false)) return false;
-            if (CanCache()) InternalSetBlock(blockIndex, buffer, offset);   // 只填 L1
-            return true;
-        }
-
         /// <summary>
         /// 生成缓存部分的统计快照（设备与 IO 计数由 <see cref="TargetService.CreateSnapshot"/> 补齐）。
         /// 只读上述计数器，**不遍历任何集合**——本方法运行在 UI 定时器线程上，与 IO 线程并发。
@@ -345,7 +279,6 @@ namespace FlyDisk.Engine
         public CacheStats FillSnapshot(CacheStats stats)
         {
             stats.TotalCacheSize = TotalCacheSize;
-            stats.L1MaxBytes = _l1MaxBytes;
             stats.UsedSlots = UsedSlots;
             stats.FreeSlots = FreeSlots;
             stats.CachedBlocks = CachedBlocks;
@@ -355,8 +288,8 @@ namespace FlyDisk.Engine
             stats.Recent1MB = ScanReadOutcome(_readOutcome1M);
             stats.Recent1GB = ScanReadOutcome(_readOutcomeRing.Length);
             stats.SystemMemoryLoad = GetSystemMemoryLoad();
-            stats.EvictionThreshold = _evictionThreshold;
-            stats.StopCachingThreshold = _stopCachingThreshold;
+            stats.EvictionThreshold = _config.EvictionThreshold;
+            stats.StopCachingThreshold = _config.StopCachingThreshold;
             stats.EnableMemoryCache = _config.EnableMemoryCache;
             stats.EvictionEnabled = _evictionEnabled;
             stats.EvictedBlocksTotal = Interlocked.Read(ref _evictedBlocksTotal);
@@ -393,7 +326,7 @@ namespace FlyDisk.Engine
         /// 与 <see cref="Release"/> 拆开，是为了让"没等到静止"时也能先落一份脏账本：
         /// 释放（④b）必须等所有在途命令真正退出，而落账本不必。
         /// </summary>
-        public void CommitLedger(LedgerCommit kind)
+        public void CommitLedger(LedgerCommit kind, L2SourceState? sourceState = null)
         {
             if (Interlocked.Exchange(ref _shutdown, 1) != 0) return;
 
@@ -407,13 +340,16 @@ namespace FlyDisk.Engine
 
             try
             {
-                _ssd?.CommitLedger(kind);
+                _ssd?.CommitLedger(kind, sourceState);
             }
             catch (Exception ex)
             {
                 LogService.DebugFile($"提交 L2 账本时出错：{ex.Message}");
             }
         }
+
+        /// <summary>本次装载时账本里记的源盘写入基线（没有 L2 时为 default）</summary>
+        public L2SourceState LoadedSourceState => _ssd?.LoadedSourceState ?? default;
 
         /// <summary>
         /// 停机序列 ④b：关容器、清索引、把所有 Slab 归还系统。
@@ -538,24 +474,8 @@ namespace FlyDisk.Engine
                 return slot;
             }
 
-            // 已达 L1 硬上限：**先按 LRU 腾槽位，绝不再扩池**。
-            // 系统内存水位可能还没到，但硬上限是独立约束（W2）；腾不出槽位就让本块不进 L1。
-            if (_l1MaxBytes > 0 && TotalCacheSize + _slabBytes > _l1MaxBytes)
-            {
-                for (int i = 0; i < 4 && Interlocked.Read(ref _usedSlots) > 0; i++)
-                {
-                    int removed = EvictBatch(_batchBlocks);
-                    if (removed <= 0) break;
-                    if (TakeFreeSlot(out slot)) return slot;
-                }
-
-                // 淘汰后可能留下整块空闲的 Slab；尽快还给系统，让 TotalCacheSize 真正降下来。
-                ReleaseIdleSlabs();
-                if (TakeFreeSlot(out slot)) return slot;
-            }
-
             if (_evictionEnabled && Interlocked.Read(ref _usedSlots) > 0 &&
-                GetSystemMemoryLoad() >= _evictionThreshold)
+                GetSystemMemoryLoad() >= _config.EvictionThreshold)
             {
                 int removed = EvictBatch(_batchBlocks);
                 if (removed > 0 && TakeFreeSlot(out slot))
@@ -576,18 +496,6 @@ namespace FlyDisk.Engine
         /// <summary>分配一个新 Slab，除第 0 个槽位外的全部槽位入空闲链（调用者必须持有 _allocationLock）</summary>
         private SlotRef? AllocateSlabLocked()
         {
-            // 硬上限守卫：调用方可能刚从别的路径进来，必须在真正 Alloc 之前再检查一次（_allocationLock 内）。
-            if (_l1MaxBytes > 0 && TotalCacheSize + _slabBytes > _l1MaxBytes)
-            {
-                if (Interlocked.Exchange(ref _l1CapLogged, 1) == 0)
-                {
-                    LogService.DebugFile(
-                        $"CacheService：L1 已达硬上限 {_l1MaxBytes / (1024 * 1024)} MiB，" +
-                        $"不再扩池（当前已分配 {TotalCacheSize / (1024 * 1024)} MiB，Slab {_slabBytes / (1024 * 1024)} MiB）");
-                }
-                return null;
-            }
-
             // 冷却期内不再向系统重试：上次分配失败后的 ALLOC_FAIL_COOLDOWN_MS 里直接返回失败，
             // 调用方按"取不到槽位"处理（本块不进 L1）。这样扩池必然失败时，最多 1 秒才重试/落一次日志。
             if (Volatile.Read(ref _allocFailCooldownUntilTicks) > Environment.TickCount64)
@@ -649,7 +557,7 @@ namespace FlyDisk.Engine
                 if (!SystemMemory.TryRead(out MemoryStatus mem)) return;
 
                 double load = mem.MemoryLoadPercent / 100.0;
-                if (load < _evictionThreshold)
+                if (load < _config.EvictionThreshold)
                 {
                     _l1Suspended = false;                       // 回到线下 ⇒ 放开接纳
                     return;                                     // 线下：正常缓存，只增不减地攒热数据
@@ -657,7 +565,7 @@ namespace FlyDisk.Engine
 
                 // 该还多少：按"越线部分 × 物理内存"估算。归还 Slab 后水位会回落，下一拍自然收敛；
                 // 若只是被别的进程临时抬高，下一拍也会自动停手（不会一路把缓存清空）。
-                long overBytes = (long)((load - _evictionThreshold) * mem.TotalPhysicalBytes);
+                long overBytes = (long)((load - _config.EvictionThreshold) * mem.TotalPhysicalBytes);
                 long budget = Math.Min(overBytes / _blockSize, MAX_EVICT_PER_TICK);
                 int removed = 0;
                 while (budget > 0)
@@ -678,7 +586,7 @@ namespace FlyDisk.Engine
                 {
                     Interlocked.Increment(ref _watermarkEvictions);
                     LogService.DebugFile(
-                        $"Evict 水位 {load:P0} ≥ 阈值 {_evictionThreshold:P0}：" +
+                        $"Evict 水位 {load:P0} ≥ 阈值 {_config.EvictionThreshold:P0}：" +
                         $"主动摘除 {removed} 块（{removed * (long)_blockSize / (1024 * 1024)} MB），归还整块空闲的 Slab {released} 个；" +
                         $"当前已用 {Interlocked.Read(ref _usedSlots)} 块，累计归还 {Interlocked.Read(ref _releasedSlabs)} 个 Slab");
                 }
@@ -763,26 +671,6 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 只查 L1、**不记命中/回源统计**。写回路径拼整块时用：块若在 L1，L1 就是最新值；
-        /// 不在 L1 就直接回源，不去碰 L2 的频次与账本。
-        /// </summary>
-        public bool TryPeekL1(long blockIndex, byte[] buffer, int offset)
-        {
-            if (!_config.EnableMemoryCache) return false;
-            return InternalTryGetBlock(blockIndex, buffer, offset);
-        }
-
-        /// <summary>
-        /// 只读探测一份完整块（W7 写穿部分写合并用）：先 L1，再 L2；
-        /// **不插入 L1、不记命中统计、不提升 L2 频次**。块不存在就返回 false，调用方退回“整块作废”。
-        /// </summary>
-        public bool TryPeekBlock(long blockIndex, byte[] buffer, int offset)
-        {
-            if (_config.EnableMemoryCache && InternalTryGetBlock(blockIndex, buffer, offset)) return true;
-            return _ssd != null && _ssd.TryRead(blockIndex, buffer, offset, touch: false);
-        }
-
-        /// <summary>
         /// 记一次读块去向（三个出口各调一次）。**只写格 + 自增游标，不做任何减法**——
         /// 被覆盖的那一格原来是什么，写入侧不关心；占比由快照时的整段扫描算出来（见 <see cref="ScanReadOutcome"/>）。
         /// </summary>
@@ -839,19 +727,6 @@ namespace FlyDisk.Engine
                 InternalSetBlock(blockIndex, buffer, offset);
             }
             _ssd?.Insert(blockIndex, buffer, offset);
-        }
-
-        /// <summary>
-        /// **只回填 L1**，绝不写 L2——read-around 预读专用。
-        /// 预读块是"猜你接下来要读"的块，进 L2 会等于把猜测写成 SSD 写放大；
-        /// 只进 L1 时，猜错最多占一会儿内存，猜对就直接命中。
-        /// </summary>
-        public void SetBlockL1Only(long blockIndex, byte[] buffer, int offset)
-        {
-            if (CanCache())
-            {
-                InternalSetBlock(blockIndex, buffer, offset);
-            }
         }
 
         private void InternalSetBlock(long blockIndex, byte[] buffer, int offset)
@@ -963,24 +838,18 @@ namespace FlyDisk.Engine
         public bool CanCache()
         {
             if (!_config.EnableMemoryCache) return false;
-            if (_evictionThreshold >= _stopCachingThreshold) return false;
+            if (_config.EvictionThreshold >= _config.StopCachingThreshold) return false;
 
             double currentLoad = GetSystemMemoryLoad();
-            if (currentLoad >= _stopCachingThreshold) return false;
+            if (currentLoad >= _config.StopCachingThreshold) return false;
 
             // 水位越线、而 L1 已经淘汰不动了（节拍发现无可回收）⇒ 越线是别的进程占着内存，不是缓存。
             // 这时再收新块只会"刚收进来就被下一拍淘汰"，而且 AcquireSlot 会因空闲链空而**扩池**，
             // 反倒把水位往上推。于是临时把 L1 关上，等水位回落再放开（标志由 WaterLevelTick 维护）。
             if (_l1Suspended) return false;
 
-            // 硬上限已满且没有任何已缓存块可淘汰 ⇒ 再收也进不来；有块时允许继续走 AcquireSlot 的淘汰路径。
-            if (_l1MaxBytes > 0 && TotalCacheSize + _slabBytes > _l1MaxBytes && UsedSlots == 0)
-            {
-                return false;
-            }
-
             // 节拍还没跑到、但缓存已经空了的即时兜底：同样是"越线不是缓存造成的"。
-            return !(currentLoad >= _evictionThreshold && UsedSlots == 0);
+            return !(currentLoad >= _config.EvictionThreshold && UsedSlots == 0);
         }
 
         #endregion

@@ -490,6 +490,14 @@ A 组后 22 条（B1+B2 后 16 条）分布：
 
 ## 9. 第二轮减法施工批次（2026-12-19 用户已批准“全部按方案来”）
 
+**施工状态（2026-12-19）**：
+- **批次 A ✅**（用户编译通过）：A3 v4 回退 / A4 删 L2Verify / A5 删可信策略 / A8 删缩放。新增语言键 7 个。
+- **批次 B ✅ + 批次 C ✅**（用户编译通过）：A1 并行外壳、A7 手动登录、A9 关机收尾、B1 单盘化、B2 删检查器。
+  落地细节：`L2Manage.cs` 的启动期提示与 `TryClear` 迁到 `FlyDisk/L2Maintenance.cs`；`DiskConfig` 改用
+  `EnableSsdCache` / `SsdCacheVolume` / `SsdCacheMaxBytes` 单盘字段（`SsdCachePath` 仍为运行期）；设置里
+  `groupBoxSsd` 改为「启用 L2 缓存 / 缓存卷下拉 / 上限 GiB / 摘要」，块大小固定按最小 4 KiB。
+- **批次 D**：未开始（见下；已并入独立复审新增项，待用户确认范围）。
+
 **已批准范围**：A′（A1 并行外壳、A3 L2 账本回退 v4、A4 删 L2 校验、A5 简化 L2 可信判据、A7 删手动登录、A8 删容量缩放保留、A9 删关机收尾）
 + B1 单盘化 + B2 删检查器 + 修剩余可达 14 条。
 **不做**：A2（写回链保留、只删入口，按可达口径不再需要）、A6（预热可留）、B3（占用查询建议保留）、B4（`volume_lock_probe.py` 保留）。
@@ -563,3 +571,103 @@ A 组后 22 条（B1+B2 后 16 条）分布：
 > 说明：A3 回退后 `L2Verify.cs` 一并删除，W9 的 `Recovered` 状态随之消失；`L2TrustPolicy` 删除后
 > `L2LedgerProbe.Status` 只剩 `NoLedger / Clean / Dirty / Stale / Incompatible / Corrupt`。
 > A1 删除并行外壳后，`ScsiParallelTarget` 相关全部条目（S-03、M-02、M-04~M-09、L-02）及其 `M-10/M-11` 都不复存在。
+
+## 10. 独立复审结果并入（`docs/代码审查报告_20261219.md`）
+
+> 复审对象 = 当前（批次 A/B/C 之后）工作树：v4 账本、单盘化、无多选 / 无检查器 / 无 L2Verify / 无关机收尾。
+> 口径不变：**完全运行不到的死代码视为不存在**；已由减法方案主动删掉的路径不当作 bug。
+
+### 10.1 不计（死代码 / 有意删除）
+
+- **写回潜伏链**（强制安全模式下不可达，按口径不计）：报告 C-01（写回线程锁外写源盘）、H-15、H-16、
+  中危写回残留日志 / `Freeze` 撕裂 / 多日志重放 / FLUSH 设计取舍、`PhysicalDiskHandle` 共享指针、
+  预热停止竞态（`EnablePreheat` 默认关）。
+- **A9 主动删除的关机停服**：报告 H-01 描述的是已批准的取舍（下次启动账本脏 → 预检清空），不补回。
+- **多盘 / 检查器 / `L2Verify` 相关**：B1/B2/A4 删除后已无入口。
+- **仅脚本 / 工具类**（非发布物运行时）：`smoke_stress.py`、`repro_bigread.py`、`w81_bench.ps1`、`smart_probe.cs`、
+  `Handle2` 看门狗 / 权限细节 → 暂缓，等发版后另排。
+
+### 10.2 已在原批次 D 清单内的（映射）
+
+| 报告条目 | 原编号 |
+| --- | --- |
+| H-02 登出成功后停止被拒导致 `_cloneDiskNumbers` 残留 | S-04 / S-06 |
+| H-03 `StopCore` 缺整体 try/finally | M-17 |
+| 中：L2 扩容失败后永久停止准入 | M-18 |
+| 中：ForceStop 后台登出竞态 | L-06 |
+| 中：克隆盘判定过宽 | M-15 |
+| 中：配置读取失败直接重置 | M-22 |
+| 中：日志 / 控件访问竞态（`Log` 句柄保护） | M-24 |
+| 许可证 / AntdUI 残留 | M-30 |
+| Scsi sense | L-03 |
+| 托盘弹窗 owner | L-16 |
+
+（M-01、M-16、L-27 同样保留在原 D；L-27 因多选删除可能已自然消失，实施时核对。）
+
+### 10.3 新增可达项 → 并入批次 D 增补（D+）
+
+编号用 `N-xx`（独立复审新发现，已过滤死代码）：
+
+| 新编号 | 报告条目 | 位置 / 问题 | 修法（小改） |
+| --- | --- | --- | --- |
+| N-01 | H-04 | `CloneVolumeFlush` / `VolumeOccupancy`：卷枚举 / 打开失败被当「无卷」放行（fail-open） | 区分「确认无卷」与枚举失败；任一错误 fail-closed（拒绝停止） |
+| N-02 | H-05 | `TargetService`：Connect 成功后非克隆异常直接 `StopCore(restoreDeviceState:true)`，未先登出 | 若已登录先登出；登出失败保持脱机并带原因上抛 |
+| N-03 | H-06 | `Form1.ConfirmL2LedgerUnused`：仅 L1 时探测异常 `return true`、`InvalidateLedgerAt` 失败仍放行 | 任一失败 fail-closed，中止启动 |
+| N-04 | H-07 | v4 `SsdCacheService.WriteSnapshot`：`index.tmp → Replace/Move` 前未 `Flush(true)` | 关闭前补 `Flush(true)`（干净 + 脏账本都刷） |
+| N-05 | H-08 | v4 装载不校验容器长度覆盖索引最大槽 | 装载时校验容器长度，不足判不自洽 |
+| N-06 | H-09 | `DescribeAllL2Caches` 只扫固定卷，忽略配置的缓存卷（单盘化后为 `SsdCacheVolume`） | 扫描并入配置卷；或启动校验拒绝非固定卷 |
+| N-07 | H-10 | `CacheService` 时间轮入链 Epoch 在 `_wheelLock` 外采样 | `NowSeconds` 移入锁内，入链只用锁内 `_currentEpoch` |
+| N-08 | 中：首次/清空重建容量 | `Form1.PrepareL2BeforeStart` 对 `NoLedger` / 清空后直接放行，跳过 `ConfirmCapacityChange` | 清空后与新建路径也走容量超限阻止 |
+| N-09 | 中：槽数预检口径 | `Form1.HandleSlotCountMismatch` 用夹取后的 `ComputeSlotCountFor` 比较，卷空间变少会误报容量变化 | 与 `ConfiguredSlotCountFor`（标称）比较；可用空间不足交 N-08 阻止 |
+| N-10 | 中：预检与装载判据不一致 | 预检 `L2LedgerProbe` 不核对归属 / 块大小 / 槽数 / 正文哈希，装载期才抛 | 预检补齐与装载一致的判据，让用户能走清空分支 |
+| N-11 | 中：`ConfirmReonline` 未接线 | 残留日志盘无法走 T6 强确认逃生口 | 重新联机路径接上 `JournalUi` 的强确认（或去掉失败文案中的误导） |
+| N-12 | 中：设置 0% 淘汰 | `Settings` 允许 `EvictionThreshold=0%`，L1 会永久停收 | 下限改 1%（或引擎夹取并同步滑块） |
+| N-13 | 中：设置窗 owner / 回滚 | `ShowDialog()` 无 owner；保存失败不回滚内存 `_config` | `ShowDialog(this)`；失败时保留旧 `_config` |
+| N-14 | 中：占用扫描失败/进程权限 | 占用扫描失败当「无占用者」；`OpenProcess` 多申请 `PROCESS_VM_READ` 漏扫 | 扫描失败 fail-closed 或提示；去掉多余权限位 |
+| N-15 | 中：`ThreadException` 后继续 | `ThreadException` 弹框后继续运行，`StartTarget` 前段异常落到崩溃框 | 按需改为致命退出或包住启动前段 try/catch |
+| N-16 | 中：小 UI 清理 | `_lastStats` 停止后不清；`CapacityText` 硬编码「槽」；`ToolTip` 未释放；设置宽限窗口夹取不一致 | 顺手收（本地化 / Dispose / 清零） |
+
+### 10.4 新增 → 单独批次 E（iSCSI fork 加固）
+
+集中改 `FlyDisk.ISCSI`，不与 D 混，便于回滚：
+
+- **致命 2 / E-01**：服务端网络输入校验——`ExpectedDataTransferLength` 上限 + 与 CDB 一致、
+  `MaxRecvDataSegmentLength` 夹取 `[512, 262144]`、`ProcessPDU` 外层兜底 try → Reject/断连；至少增加连接方校验 /
+  禁止 `0.0.0.0` 监听（同时 `Settings` 端口校验 `[1, 65535]`，回环强制或显式确认）。
+- **E-02**：`CountdownLatch` 锁存器语义（`Add(0)` / 竞态）。
+- **E-03**：Accept 循环仅监听器关闭时退出，其余异常记录后继续；`Stop()` 竞态保护。
+- **E-04**：`Time2Wait` / `Retain` 夹取 `[0, 3600]`、long 换算、线程体 try。
+- **E-05**：Data-Out 偏移 / 长度 / 标签校验；`VirtualSCSITarget.Write` 校验 `data.Length` 与 CDB 一致。
+- **E-06**：登录失败会话清理（`RemoveSession`，不要每条失败连接 Sleep 22 秒）。
+- **E-07**：连接缓冲限制头部声明总长度；`SynchronizeCache` LBA 负值 / 溢出拒绝。
+
+### 10.5 待办顺序与拍板点
+
+- **批次 D** = 原 §9 表 14 条 + §10.3 的 N-01～N-10（安全 / L2 边角），N-11～N-16 视情况顺手收。
+- **批次 E** = §10.4（iSCSI fork 加固），建议 D 编译通过后单独做。
+- 文档 / 帮助 / README / AGENTS / 语言包旧键清理仍放批次 D 末尾（或 D+E 完成后统一做）。
+- **拍板点**：D 是否按「原 14 + N-01～N-10」执行；N-11～N-16 是否一并做；E 是否随后做。
+
+### 10.6 最终选定修复范围与完成情况（2026-12-19 用户拍板）
+
+面对 30 条全量清单，用户决定**只保留会影响实际使用 / 数据安全的高严重度项**，其余暂缓。
+最终执行 **8 核心 + 2 顺手 + 1 合规 + CountdownLatch 重写 = 12 项**：
+
+| 已做项 | 内容 |
+| --- | --- |
+| S-04 + S-06 | `_cloneDiskNumbers` 改不可变数组 + `Volatile`；登出成功后立即清空，拒绝停止不再留下过期盘号；守卫读一致快照 |
+| M-15 + M-16 | 克隆盘差集按源盘身份过滤（兼容 INQUIRY 16 字符截断）；盘号扫描改用 `PhysicalDiskControl.GetPhysicalDiskIndexList()`，失败回退 0..255 |
+| N-01 | `VolumeOccupancy` 区分「确认无卷」与「枚举/打开/IOCTL 失败」并传播错误；`CloneVolumeLock.Acquire` / `FlushDiskCore`、`Scan` 全部 fail-closed |
+| N-02 | 启动通用异常若已建立 iSCSI 会话，先登出再恢复源盘联机；登出失败保持脱机并带原因上抛 |
+| N-03 | `ConfirmL2LedgerUnused` 探测异常、`InvalidateLedgerAt` 失败一律中止启动 |
+| N-05 | v4 `TryLoadIndex` 校验容器长度覆盖索引最大已登记槽 |
+| M-22 | `ConfigService` / `StateService`：IO 读取失败重试 3 次后抛错，只有解析失败 / 版本不符才重置；`.old` 已有备份时先挪成 `.old.prev` |
+| E-01（最小集） | `ExpectedDataTransferLength` 上限 256 MiB + DataSegmentLength 校验；`MaxRecvDataSegmentLength` 夹取 `[512, 262144]`；`ProcessConnectionBuffer` 分发外层 try → Reject + 断连；强制回环监听 + 端口 `[1,65535]` 校验（引擎 + 设置窗） |
+| High 11 / E-02 | `CountdownLatch` 重写为 `lock + Monitor` 状态机（`Add(0)` 无操作；无提前放行 / 丢失唤醒；不再创建 EventWaitHandle） |
+| N-08 + N-09 | `PrepareL2BeforeStart` 容量检查提前到最前（覆盖 NoLedger / 清空重建）；槽数预检改比 `ConfiguredSlotCountFor` 标称槽数 |
+| M-17 | `StopCore` 整体 try/finally：异常路径同样 Release 缓存 → 关源盘句柄 → 清 `_cleanupPending` |
+| M-30 | `FlyDisk.csproj` 输出根 `LICENSE` / `THIRD-PARTY-NOTICES.md`；删 `AntdUI-LICENSE-Apache-2.0.txt` 并清理过时声明 |
+
+**明确暂缓**：原 D 的 M-01、M-18、M-24、L-03、L-06、L-16、L-27（多选删后已消失）；
+N-04、N-06、N-07、N-10、N-11～N-16；E-03～E-07；文档 / 帮助 / README / AGENTS / 旧语言键全量清理。
+以上待本轮编译验证后再决定是否补做。

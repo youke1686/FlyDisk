@@ -61,12 +61,8 @@ namespace FlyDisk.Models
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "FlyDisk");
 
-        /// <summary>
-        /// 配置格式版本（用户可手改的 config.json；不符就出厂重置）。
-        /// W8.2-10（C-4）：2 -> 3，v2 配置由 ConfigService 保留迁移并给出一次性变更提示。
-        /// 2026-12-17（L1 方案 A）：3 -> 4，迁移时默认关闭 L1 读缓存与预热，并给出一次性提示。
-        /// </summary>
-        public const int ConfigSchemaVersion = 4;
+        /// <summary>配置格式版本（用户可手改的 config.json；不符就出厂重置）</summary>
+        public const int ConfigSchemaVersion = 2;
 
         /// <summary>状态格式版本（程序维护的 state.json；不符就重置状态）</summary>
         public const int StateSchemaVersion = 1;

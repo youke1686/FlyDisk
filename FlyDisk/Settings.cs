@@ -38,18 +38,17 @@ namespace FlyDisk
     public partial class Settings : ThemedForm, ILocalizable
     {
         private readonly DiskConfig _config;
-        private readonly ToolTip _tips = new();
+        /// <summary>「L2 管理」确认后的回调：把该列表立即并入全局配置并落盘；返回 null = 成功，否则为错误信息</summary>
+        private readonly Func<IReadOnlyList<L2DiskConfig>, string?>? _onL2Committed;
 
         /// <summary>控件登记表（见 <see cref="ILocalizable"/>）：静态文本键 → 控件</summary>
         public Dictionary<string, List<Control>> TextBindings { get; } = new();
 
-        public Settings(DiskConfig config)
+        public Settings(DiskConfig config, Func<IReadOnlyList<L2DiskConfig>, string?>? onL2Committed = null)
         {
             InitializeComponent();
             _config = config;
-            chkEnableSsd.CheckedChanged += (s, e) => UpdateSsdUi();
-            cmbL2Volume.SelectedIndexChanged += (s, e) => UpdateSsdUi();
-            numL2Max.ValueChanged += (s, e) => UpdateSsdUi();
+            _onL2Committed = onL2Committed;
 
             // 静态文本全部登记在这里（Designer 里的中文初值随后被覆盖）；动态文本走 ApplyDynamicText
             Bind("settings.basicHeader", lblBasicHeader);
@@ -57,18 +56,15 @@ namespace FlyDisk
             Bind("settings.enableMemoryCache", chkEnableCache);
             Bind("settings.eviction", lblEviction);
             Bind("settings.stop", lblStop);
-            Bind("settings.l1Max", lblL1Max);
-            Bind("settings.l1NoCap", chkL1NoCap);
             Bind("settings.save", btnSave);
             Bind("settings.docs", btnDocs);
             Bind("settings.groupDisk", groupBoxDisk);
             Bind("settings.listenAddress", label2);
             Bind("settings.listenPort", lblListenPort);
+            Bind("settings.autoIscsiLogin", chkAutoIscsiLogin);
             Bind("settings.groupCache", groupBoxCache);
             Bind("settings.groupSsd", groupBoxSsd);
-            Bind("settings.enableSsdCache", chkEnableSsd);
-            Bind("settings.l2Volume", lblL2Volume);
-            Bind("settings.l2Max", lblL2Max);
+            Bind("settings.l2Manage", btnL2Manage);
             Bind("settings.groupAdvancedL1", groupBoxAdvancedL1);
             Bind("settings.evictionWindow", lblEvictionWindow);
             Bind("settings.evictionGrace", lblEvictionGrace);
@@ -76,9 +72,11 @@ namespace FlyDisk
             Bind("settings.groupAdvancedL2", groupBoxAdvancedL2);
             Bind("settings.ssdConservative", lblSsdConservative);
             Bind("settings.ghostFraction", lblGhostFraction);
+            Bind("settings.groupRemote", groupBoxRemote);
+            Bind("settings.remotePort", lblRemotePort);
+            Bind("settings.remoteAddress", lblRemoteAddress);
 
             LocalizationManager.Apply(this);
-            ApplyTooltips();
         }
 
         /// <summary>登记一条「键 → 控件」（一条键可绑多个控件）</summary>
@@ -99,61 +97,15 @@ namespace FlyDisk
             // 底部估算与 L2 摘要都含数字，不在 TextBindings 里；切语言时跟着重刷
             RefreshL2Summary();
             UpdateMemoryEstimate();
-            ApplyTooltips();
-        }
-
-        /// <summary>把“看不懂的设置”用一句通俗解释挂在标题/控件上；中英切换时重刷。</summary>
-        private void ApplyTooltips()
-        {
-            _tips.SetToolTip(chkEnableCache, Locale.T("settings.tip.enableMemoryCache"));
-            _tips.SetToolTip(lblEviction, Locale.T("settings.tip.eviction"));
-            _tips.SetToolTip(trackEviction, Locale.T("settings.tip.eviction"));
-            _tips.SetToolTip(lblStop, Locale.T("settings.tip.stop"));
-            _tips.SetToolTip(trackStop, Locale.T("settings.tip.stop"));
-            _tips.SetToolTip(lblEvictionWindow, Locale.T("settings.tip.evictionWindow"));
-            _tips.SetToolTip(lblEvictionGrace, Locale.T("settings.tip.evictionGrace"));
-            _tips.SetToolTip(lblEvictionBatch, Locale.T("settings.tip.evictionBatch"));
-            _tips.SetToolTip(lblSsdConservative, Locale.T("settings.tip.ssdConservative"));
-            _tips.SetToolTip(trackSsdConservative, Locale.T("settings.tip.ssdConservative"));
-            _tips.SetToolTip(lblGhostFraction, Locale.T("settings.tip.ghostFraction"));
-            _tips.SetToolTip(lblL1Max, Locale.T("settings.tip.l1Max"));
-            _tips.SetToolTip(numL1Max, Locale.T("settings.tip.l1Max"));
-            _tips.SetToolTip(chkL1NoCap, Locale.T("settings.tip.l1Max"));
-            _tips.SetToolTip(label2, Locale.T("settings.tip.listenAddress"));
-            _tips.SetToolTip(txtListenAddress, Locale.T("settings.tip.listenAddress"));
-            _tips.SetToolTip(lblListenPort, Locale.T("settings.tip.listenPort"));
-            _tips.SetToolTip(numListenPort, Locale.T("settings.tip.listenPort"));
-            _tips.SetToolTip(chkEnableSsd, Locale.T("settings.tip.l2Enable"));
-            _tips.SetToolTip(cmbL2Volume, Locale.T("settings.tip.l2Volume"));
-            _tips.SetToolTip(numL2Max, Locale.T("settings.tip.l2Max"));
-            _tips.SetToolTip(lblL2Summary, Locale.T("settings.tip.l2Summary"));
         }
 
         private void Settings_Load(object sender, EventArgs e)
         {
             txtListenAddress.Text = _config.ListenAddress;
             numListenPort.Value = ClampDecimal(_config.ListenPort, numListenPort.Minimum, numListenPort.Maximum);
+            chkAutoIscsiLogin.Checked = _config.EnableAutoIscsiLogin;
 
             chkEnableCache.Checked = _config.EnableMemoryCache;
-
-            cmbL2Volume.Items.Clear();
-            foreach (System.IO.DriveInfo drive in System.IO.DriveInfo.GetDrives())
-            {
-                if (drive.DriveType != System.IO.DriveType.Fixed || !drive.IsReady) continue;
-                string root = drive.Name.TrimEnd('\\');
-                if (root.Length > 0) cmbL2Volume.Items.Add(root);
-            }
-            string configuredVolume = (_config.SsdCacheVolume ?? string.Empty).Trim();
-            if (configuredVolume.Length > 0 && !cmbL2Volume.Items.Contains(configuredVolume))
-                cmbL2Volume.Items.Add(configuredVolume);
-            if (configuredVolume.Length > 0) cmbL2Volume.SelectedItem = configuredVolume;
-            else if (cmbL2Volume.Items.Count > 0) cmbL2Volume.SelectedIndex = 0;
-
-            chkEnableSsd.Checked = _config.EnableSsdCache;
-            decimal l2GiB = (decimal)(_config.SsdCacheMaxBytes > 0 ? _config.SsdCacheMaxBytes : DiskConfig.DefaultL2MaxBytes)
-                / (1024m * 1024 * 1024);
-            numL2Max.Value = ClampDecimal(l2GiB, numL2Max.Minimum, numL2Max.Maximum);
-            UpdateSsdUi();
 
             // 手改过 config.json 时阈值可能越界 / 两条水位互相颠倒：夹到滑块范围内并保证"淘汰线 < 停止线"
             int evictionPercent = Math.Clamp((int)Math.Round(_config.EvictionThreshold * 100),
@@ -164,14 +116,6 @@ namespace FlyDisk
 
             trackEviction.Value = evictionPercent;
             trackStop.Value = stopPercent;
-
-            // L1 硬上限：-1 = 按水位；0 = 自动 25%；正数 = 用户指定 GiB。
-            chkL1NoCap.Checked = _config.L1MaxBytes < 0;
-            decimal maxGiB = _config.L1MaxBytes > 0
-                ? (decimal)_config.L1MaxBytes / (1024m * 1024 * 1024)
-                : 0m;
-            numL1Max.Value = ClampDecimal(maxGiB, numL1Max.Minimum, numL1Max.Maximum);
-            numL1Max.Enabled = !chkL1NoCap.Checked;
 
             numEvictionWindow.Value = ClampDecimal(_config.EvictionWindowSeconds,
                 numEvictionWindow.Minimum, numEvictionWindow.Maximum);
@@ -186,17 +130,11 @@ namespace FlyDisk
             numGhostFraction.Value = ClampDecimal((decimal)_config.SsdCacheGhostFraction,
                 numGhostFraction.Minimum, numGhostFraction.Maximum);
 
+            numRemotePort.Value = ClampDecimal(_config.RemoteListenPort, numRemotePort.Minimum, numRemotePort.Maximum);
+            txtRemoteAddress.Text = _config.RemotePeerAddress;
 
-            UpdateValueLabels();
-        }
-
-        private void UpdateSsdUi()
-        {
-            bool enabled = chkEnableSsd.Checked;
-            cmbL2Volume.Enabled = enabled;
-            numL2Max.Enabled = enabled;
             RefreshL2Summary();
-            UpdateMemoryEstimate();
+            UpdateValueLabels();
         }
 
         private static decimal ClampDecimal(decimal value, decimal min, decimal max)
@@ -222,14 +160,6 @@ namespace FlyDisk
 
         private void trackSsdConservative_Scroll(object sender, EventArgs e) => UpdateValueLabels();
 
-        private void chkL1NoCap_CheckedChanged(object? sender, EventArgs e)
-        {
-            numL1Max.Enabled = !chkL1NoCap.Checked;
-            UpdateMemoryEstimate();
-        }
-
-        private void numL1Max_ValueChanged(object? sender, EventArgs e) => UpdateMemoryEstimate();
-
         private void chkCacheToggle_CheckedChanged(object sender, EventArgs e) => UpdateMemoryEstimate();
 
         private void UpdateValueLabels()
@@ -242,24 +172,16 @@ namespace FlyDisk
             UpdateMemoryEstimate();
         }
 
-        /// <summary>L2 摘要：是否启用、缓存卷与上限</summary>
+        /// <summary>L2 摘要：有几块盘配了 L2、合计上限多少（具体行在「L2 管理」里改）</summary>
         private void RefreshL2Summary()
         {
-            if (chkEnableSsd.Checked == false)
-            {
-                lblL2Summary.Text = Locale.T("settings.l2SummaryNone");
-                return;
-            }
-
-            string volume = cmbL2Volume.SelectedItem as string ?? string.Empty;
-            if (volume.Length == 0)
-            {
-                lblL2Summary.Text = Locale.T("settings.l2SummaryIncomplete");
-                return;
-            }
-
-            long maxBytes = (long)Math.Round(numL2Max.Value * 1024m * 1024 * 1024);
-            lblL2Summary.Text = Locale.T("settings.l2Summary", volume, FormatCapacity(maxBytes));
+            List<L2DiskConfig> configured = _config.L2Disks
+                .Where(e => e.Enabled && !string.IsNullOrWhiteSpace(e.CacheVolume))
+                .ToList();
+            long total = configured.Sum(e => e.MaxBytes);
+            lblL2Summary.Text = configured.Count == 0
+                ? Locale.T("settings.l2SummaryNone")
+                : Locale.T("settings.l2Summary", configured.Count, FormatCapacity(total));
         }
 
         /// <summary>
@@ -272,10 +194,9 @@ namespace FlyDisk
         /// </summary>
         private void UpdateMemoryEstimate()
         {
-            long maxL2Bytes = chkEnableSsd.Checked && cmbL2Volume.SelectedItem != null
-                ? (long)Math.Round(numL2Max.Value * 1024m * 1024 * 1024)
-                : 0;
-            long l2Bytes = maxL2Bytes / ServiceConstants.DefaultBlockSize * SsdCacheService.MetadataBytesPerBlock;
+            long l2Bytes = _config.L2Disks
+                .Where(e => e.Enabled && !string.IsNullOrWhiteSpace(e.CacheVolume))
+                .Sum(L2IndexBytes);
 
             long l1Bytes = 0;
             bool l1Known = true;
@@ -286,11 +207,6 @@ namespace FlyDisk
                     long total = (long)mem.TotalPhysicalBytes;
                     long used = (long)(mem.MemoryLoadPercent / 100.0 * total);
                     long headroom = (long)(trackEviction.Value / 100.0 * total) - used;
-                    long configured = chkL1NoCap.Checked
-                        ? -1
-                        : (long)Math.Round(numL1Max.Value * 1024m * 1024 * 1024);
-                    long l1Cap = CacheService.ResolveL1MaxBytes(configured, total);
-                    if (l1Cap > 0 && headroom > l1Cap) headroom = l1Cap;
                     if (headroom > 0)
                     {
                         l1Bytes = headroom / ServiceConstants.DefaultBlockSize * CacheService.MetadataBytesPerBlock;
@@ -308,6 +224,17 @@ namespace FlyDisk
                 totalText, FormatCapacity(l2Bytes), l1Text);
         }
 
+        /// <summary>一份 L2 的索引内存估算（按它自己的块大小；扇区快照缺失时按 512 B 估）</summary>
+        private static long L2IndexBytes(L2DiskConfig entry)
+        {
+            int sector = entry.BytesPerSector > 0 ? entry.BytesPerSector : 512;
+            int sectors = entry.SectorsPerBlock > 0
+                ? entry.SectorsPerBlock : BlockGeometry.PreferredMinSectorsFor(sector);
+            long blockBytes = (long)sectors * sector;
+            if (blockBytes <= 0) return 0;
+            return entry.MaxBytes / blockBytes * SsdCacheService.MetadataBytesPerBlock;
+        }
+
         /// <summary>容量按 1024 进制显示（MiB/GiB）</summary>
         private static string FormatCapacity(long bytes)
         {
@@ -316,6 +243,25 @@ namespace FlyDisk
                 return string.Format("{0:0.##} GiB", bytes / 1024.0 / 1024 / 1024);
             }
             return string.Format("{0:0.#} MiB", bytes / 1024.0 / 1024);
+        }
+
+        /// <summary>
+        /// 「L2 管理」：维护**每块盘**的 L2 卷与上限（见 <see cref="L2Manage"/>）。
+        /// 与 L2 是否正在运行无关；它的「确定」**立即生效并落盘**（不随本窗口的「取消」回滚）。
+        /// </summary>
+        private void btnL2Manage_Click(object sender, EventArgs e)
+        {
+            if (!L2Manage.Run(this, _config)) return;
+            RefreshL2Summary();
+            UpdateMemoryEstimate();
+
+            // L2 管理有自己的「确定」⇒ 立即落盘并同步到全局配置，不依赖本窗口的「保存」
+            string? error = _onL2Committed?.Invoke(_config.L2Disks);
+            if (error != null)
+            {
+                Dialogs.Fail(this, Locale.T("dialog.fail.configSave"),
+                    Locale.T("main.msg.configSaveFailed", error, ServiceConstants.ConfigFilePath));
+            }
         }
 
         /// <summary>打开随程序落盘的帮助文档（不在就先补一份）。</summary>
@@ -329,17 +275,28 @@ namespace FlyDisk
 
         private void btnSave_Click(object sender, EventArgs e)
         {
-            _config.ListenAddress = string.IsNullOrWhiteSpace(txtListenAddress.Text)
+            string listenAddress = string.IsNullOrWhiteSpace(txtListenAddress.Text)
                 ? "127.0.0.1"
                 : txtListenAddress.Text.Trim();
-            _config.ListenPort = (int)numListenPort.Value;
+            if (!System.Net.IPAddress.TryParse(listenAddress, out System.Net.IPAddress? listenIp) ||
+                !System.Net.IPAddress.IsLoopback(listenIp))
+            {
+                Dialogs.Notice(this, Locale.T("settings.title"), Locale.T("settings.msg.listenMustLoopback"));
+                return;
+            }
+            int listenPort = (int)numListenPort.Value;
+            if (listenPort < 1 || listenPort > 65535)
+            {
+                Dialogs.Notice(this, Locale.T("settings.title"), Locale.T("settings.msg.badListenPort"));
+                return;
+            }
+            _config.ListenAddress = listenAddress;
+            _config.ListenPort = listenPort;
+            _config.EnableAutoIscsiLogin = chkAutoIscsiLogin.Checked;
 
             _config.EnableMemoryCache = chkEnableCache.Checked;
             _config.EvictionThreshold = trackEviction.Value / 100.0;
             _config.StopCachingThreshold = trackStop.Value / 100.0;
-            _config.L1MaxBytes = chkL1NoCap.Checked
-                ? -1
-                : (long)Math.Round(numL1Max.Value * 1024m * 1024 * 1024);
 
             _config.EvictionWindowSeconds = (int)numEvictionWindow.Value;
             _config.EvictionGraceSeconds = (int)numEvictionGrace.Value;
@@ -348,16 +305,10 @@ namespace FlyDisk
             _config.SsdConservativeThreshold = trackSsdConservative.Value / 100.0;
             _config.SsdCacheGhostFraction = (double)numGhostFraction.Value;
 
-            string l2Volume = cmbL2Volume.SelectedItem as string ?? string.Empty;
-            if (chkEnableSsd.Checked && l2Volume.Length == 0)
-            {
-                Dialogs.Notice(this, Locale.T("settings.title"), Locale.T("settings.msg.l2VolumeRequired"));
-                return;
-            }
-            _config.EnableSsdCache = chkEnableSsd.Checked;
-            _config.SsdCacheVolume = l2Volume;
-            _config.SsdCacheMaxBytes = (long)Math.Round(numL2Max.Value * 1024m * 1024 * 1024);
+            _config.RemoteListenPort = (int)numRemotePort.Value;
+            _config.RemotePeerAddress = txtRemoteAddress.Text.Trim();
 
+            // L2 的每盘条目由「L2 管理」直接改在 _config.L2Disks 上；这里不覆盖。
             DialogResult = DialogResult.OK;
             Close();
         }

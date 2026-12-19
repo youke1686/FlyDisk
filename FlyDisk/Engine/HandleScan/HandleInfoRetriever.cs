@@ -74,16 +74,11 @@ namespace FlyDisk.Engine.HandleScan
         /// <param name="devicePrefixes">目标盘各卷的设备路径前缀，形如 `\Device\HarddiskVolume7\`</param>
         /// <param name="displayRoots">前缀 → 给人看的根路径（`E:\`；没有挂载点时是卷 GUID 路径）</param>
         /// <param name="onProgress">进度回调：(已检查进程数, 总进程数)</param>
-        /// <param name="includeSelf">
-        /// true = 连本进程的句柄一起算。默认 false：普通「占用查询」不该把 FlyDisk 自己列进去；
-        /// 停止失败时的诊断要它——若占用者就是本程序，必须能从日志里看见。
-        /// </param>
         public static OccupancyScanResult FindOccupants(
             IReadOnlyList<string> devicePrefixes,
             IReadOnlyDictionary<string, string> displayRoots,
             Action<int, int>? onProgress,
-            CancellationToken ct,
-            bool includeSelf = false)
+            CancellationToken ct)
         {
             var result = new OccupancyScanResult();
             if (devicePrefixes.Count == 0)
@@ -123,10 +118,9 @@ namespace FlyDisk.Engine.HandleScan
                     return result;
                 }
 
-                // 跳过自己：本程序持有卷/容器的句柄，不排除的话结果里永远有自己。
-                // 停止诊断走 includeSelf=true，那时自己的句柄也要现形。
+                // 跳过自己：本程序持有卷/容器的句柄，不排除的话结果里永远有自己
                 ulong pid = process.Key.ToUInt64();
-                if (!includeSelf && pid == (ulong)selfPid)
+                if (pid == (ulong)selfPid)
                 {
                     result.ScannedProcesses++;
                     onProgress?.Invoke(result.ScannedProcesses, totalProcesses);
@@ -266,31 +260,11 @@ namespace FlyDisk.Engine.HandleScan
             return displayRoots[bestPrefix] + relative;
         }
 
-        /// <summary>
-        /// 句柄名是否属于目标盘。两种形式都算：
-        ///
-        /// 1. 前缀匹配：\Device\HarddiskVolume22\dir\file（普通文件/目录句柄）；
-        /// 2. **裸设备句柄**：名字恰好是前缀去掉末尾反斜杠的那一段——
-        ///    \Device\HarddiskVolume22（直接打开卷，网盘同步/备份工具常见）、
-        ///    \Device\Harddisk3（直接打开物理盘）。
-        ///
-        /// 2026-12-04 实测：夸克网盘持有的是裸卷句柄、任务管理器持有的是裸盘句柄，
-        /// 旧实现只按带尾部反斜杠的前缀匹配，所以扫描结果永远是“未发现占用”，
-        /// 而 Windows 的 PnP 事件里明确写着这两个程序否决了设备删除。
-        /// </summary>
         private static bool MatchesAnyPrefix(string name, IReadOnlyList<string> prefixes)
         {
             foreach (string prefix in prefixes)
             {
                 if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
-
-                // 前缀一定以反斜杠结尾；此时 name 比前缀短一个字符且是它的前缀，就是裸设备名。
-                if (prefix.Length > 0 && prefix[prefix.Length - 1] == '\\' &&
-                    name.Length == prefix.Length - 1 &&
-                    prefix.StartsWith(name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
             }
             return false;
         }

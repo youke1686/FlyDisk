@@ -31,9 +31,9 @@ namespace FlyDisk
     /// <c>&lt;Version&gt;</c>，与当前 exe 的版本号比对——**不同**就由调用方在主界面日志区提一行；
     /// **相同、取不到、网络异常一律完全静默**（不弹窗、不写主界面日志，只在诊断日志里留一条失败痕迹）。
     ///
-    /// **为什么用 csproj 而不是 GitHub Releases API**：csproj 里的 <c>&lt;Version&gt;</c>
-    /// 本来就是升版时的唯一改动点（见 csproj 注释），拉一个 raw 文件即刻可用，
-    /// 也不吃 API 的匿名限流。代价：仓库、分支名与文件路径被写死在这里，
+    /// **为什么用 csproj 而不是 GitHub Releases API**：仓库当前还没有 Release（API 会取空），
+    /// 而 csproj 里的 <c>&lt;Version&gt;</c> 本来就是升版时的唯一改动点（见 csproj 注释），
+    /// 即刻可用、且不吃 API 的匿名限流。代价：分支名与文件路径被写死在这里，
     /// 将来若改默认分支或搬动项目文件，这里会**静默失效**（只影响"检查更新"，不影响程序本身）。
     /// </summary>
     internal static class UpdateService
@@ -42,10 +42,10 @@ namespace FlyDisk
         /// 版本号的权威来源：仓库 main 分支上的项目文件（raw 直链，不走 GitHub API）。
         /// </summary>
         private const string VersionFileUrl =
-            "https://raw.githubusercontent.com/XuanJade/HDD-Supercharger/main/FlyDisk/FlyDisk.csproj";
+            "https://raw.githubusercontent.com/youke1686/FlyDisk/main/FlyDisk/FlyDisk.csproj";
 
         /// <summary>发现版本不同时，日志里让用户去的地方</summary>
-        public const string RepoUrl = "https://github.com/XuanJade/HDD-Supercharger";
+        public const string RepoUrl = "https://github.com/youke1686/FlyDisk";
 
         /// <summary>整个检查的耗时上限：拉不动就当没这回事，绝不拖住启动</summary>
         private const int TimeoutSeconds = 8;

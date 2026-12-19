@@ -9,10 +9,17 @@ using System.Threading;
 
 namespace Utilities
 {
+    /// <summary>
+    /// 计数锁存器：Add/Increment 增加在途数量，Decrement 减少；WaitUntilZero 等到计数归零。
+    ///
+    /// FlyDisk：计数与等待状态统一由 <see cref="_sync"/> 保护，不再使用独立 EventWaitHandle ——
+    /// 旧实现把 int 计数与 ManualResetEvent 分开更新，会出现 Add(0) 把门关上、Decrement 与 Add
+    /// 交错时提前放行等竞态（详见代码审查报告）。
+    /// </summary>
     public class CountdownLatch
     {
-        private int m_count;
-        private EventWaitHandle m_waitHandle = new EventWaitHandle(true, EventResetMode.ManualReset);
+        private readonly object _sync = new object();
+        private int _count;
 
         public CountdownLatch()
         {
@@ -20,38 +27,54 @@ namespace Utilities
 
         public void Increment()
         {
-            int count = Interlocked.Increment(ref m_count);
-            if (count == 1)
-            {
-                m_waitHandle.Reset();
-            }
+            Add(1);
         }
 
         public void Add(int value)
         {
-            int count = Interlocked.Add(ref m_count, value);
-            if (count == value)
+            if (value < 0)
             {
-                m_waitHandle.Reset();
+                throw new ArgumentOutOfRangeException(nameof(value));
+            }
+
+            if (value == 0)
+            {
+                // 空批次是合法的无操作，绝不能改变锁存器状态。
+                return;
+            }
+
+            lock (_sync)
+            {
+                _count = checked(_count + value);
             }
         }
 
         public void Decrement()
         {
-            int count = Interlocked.Decrement(ref m_count);
-            if (m_count == 0)
+            lock (_sync)
             {
-                m_waitHandle.Set();
-            }
-            else if (count < 0)
-            {
-                throw new InvalidOperationException("Count must be greater than or equal to 0");
+                if (_count <= 0)
+                {
+                    throw new InvalidOperationException("Count must be greater than or equal to 0");
+                }
+
+                _count--;
+                if (_count == 0)
+                {
+                    Monitor.PulseAll(_sync);
+                }
             }
         }
 
         public void WaitUntilZero()
         {
-            m_waitHandle.WaitOne();
+            lock (_sync)
+            {
+                while (_count != 0)
+                {
+                    Monitor.Wait(_sync);
+                }
+            }
         }
 
         /// <summary>
@@ -62,7 +85,27 @@ namespace Utilities
         /// </summary>
         public bool WaitUntilZero(int timeoutMs)
         {
-            return m_waitHandle.WaitOne(timeoutMs);
+            if (timeoutMs < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeoutMs));
+            }
+
+            lock (_sync)
+            {
+                long deadline = Environment.TickCount64 + timeoutMs;
+                while (_count != 0)
+                {
+                    long remaining = deadline - Environment.TickCount64;
+                    if (remaining <= 0)
+                    {
+                        return false;
+                    }
+
+                    Monitor.Wait(_sync, (int)Math.Min(remaining, int.MaxValue));
+                }
+
+                return true;
+            }
         }
     }
 }

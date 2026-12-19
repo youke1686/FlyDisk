@@ -411,22 +411,44 @@ namespace ISCSI.Server
                     }
                     else
                     {
-                        long validateBegin = Stopwatch.GetTimestamp();
-                        bool valid = ValidateCommandNumbering(pdu, state);
-                        Interlocked.Add(ref _validateTicks, Stopwatch.GetTimestamp() - validateBegin);
-                        if (valid)
+                        try
                         {
-                            // FlyDisk 增量：把"解析 + 分发"这段单独计时，回答"每命令固定开销里
-                            // 接收线程占多少"（此前只能靠外部推断：exec 12 µs、端到端 35-45 µs）。
-                            long pduBegin = Stopwatch.GetTimestamp();
-                            ProcessPDU(pdu, state);
-                            Interlocked.Add(ref _receiveTicks, Stopwatch.GetTimestamp() - pduBegin);
-                            Interlocked.Increment(ref _receiveCount);
+                            long validateBegin = Stopwatch.GetTimestamp();
+                            bool valid = ValidateCommandNumbering(pdu, state);
+                            Interlocked.Add(ref _validateTicks, Stopwatch.GetTimestamp() - validateBegin);
+                            if (valid)
+                            {
+                                // FlyDisk 增量：把"解析 + 分发"这段单独计时，回答"每命令固定开销里
+                                // 接收线程占多少"（此前只能靠外部推断：exec 12 µs、端到端 35-45 µs）。
+                                long pduBegin = Stopwatch.GetTimestamp();
+                                ProcessPDU(pdu, state);
+                                Interlocked.Add(ref _receiveTicks, Stopwatch.GetTimestamp() - pduBegin);
+                                Interlocked.Increment(ref _receiveCount);
+                            }
+                            else
+                            {
+                                // We ignore this PDU
+                                Log(Severity.Warning, "[{0}] Ignoring PDU with CmdSN outside of expected range", state.ConnectionIdentifier);
+                            }
                         }
-                        else
+                        catch (Exception ex)
                         {
-                            // We ignore this PDU
-                            Log(Severity.Warning, "[{0}] Ignoring PDU with CmdSN outside of expected range", state.ConnectionIdentifier);
+                            // FlyDisk 安全加固：网络输入引发的任何异常都只能打掉这条连接，绝不能掀翻接收线程 / 进程。
+                            Log(Severity.Error, "[{0}] Failed to process PDU (Exception: {1})", state.ConnectionIdentifier, ex.Message);
+                            try
+                            {
+                                RejectPDU reject = new RejectPDU();
+                                reject.InitiatorTaskTag = pdu.InitiatorTaskTag;
+                                reject.Reason = RejectReason.InvalidPDUField;
+                                reject.Data = ByteReader.ReadBytes(pdu.GetBytes(), 0, 48);
+                                state.SendQueue.Enqueue(reject);
+                            }
+                            catch
+                            {
+                                // 发送 Reject 失败也要断连，不让坏连接继续占用资源
+                            }
+                            try { clientSocket.Close(); } catch { }
+                            return;
                         }
                     }
                 }

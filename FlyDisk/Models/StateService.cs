@@ -19,6 +19,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 namespace FlyDisk.Models
 {
@@ -47,27 +48,53 @@ namespace FlyDisk.Models
         public static AppState Load()
         {
             LastResetReason = string.Empty;
+
+            // 与 ConfigService 同口径：IO 读取失败重试后原样报错，不把它当成“状态损坏”重置并覆盖备份。
+            string json;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(StatePath)) return NewDefault();
+                    json = StripLeadingComments(File.ReadAllText(StatePath));
+                    break;
+                }
+                catch (FileNotFoundException)
+                {
+                    return NewDefault();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt < 3)
+                    {
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    throw new IOException(
+                        $"读取 state.json 失败（文件可能被占用或无权限），为避免覆盖状态已中止本次启动：{ex.Message}", ex);
+                }
+            }
+
+            AppState? state;
             try
             {
-                if (!File.Exists(StatePath)) return NewDefault();
-
-                string json = StripLeadingComments(File.ReadAllText(StatePath));
-                AppState? state = JsonSerializer.Deserialize<AppState>(json);
-                if (state == null)
-                {
-                    return ResetToDefault("state.json 解析结果为空");
-                }
-                if (state.SchemaVersion != ServiceConstants.StateSchemaVersion)
-                {
-                    return ResetToDefault(
-                        $"state.json 版本 {state.SchemaVersion} != {ServiceConstants.StateSchemaVersion}");
-                }
-                return state;
+                state = JsonSerializer.Deserialize<AppState>(json);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
             {
                 return ResetToDefault(ex.Message);
             }
+
+            if (state == null)
+            {
+                return ResetToDefault("state.json 解析结果为空");
+            }
+            if (state.SchemaVersion != ServiceConstants.StateSchemaVersion)
+            {
+                return ResetToDefault(
+                    $"state.json 版本 {state.SchemaVersion} != {ServiceConstants.StateSchemaVersion}");
+            }
+            return state;
         }
 
         /// <summary>保存状态；失败返回 false 并给出原因（调用方决定是否提示）</summary>
@@ -97,12 +124,49 @@ namespace FlyDisk.Models
         private static AppState NewDefault()
             => new() { SchemaVersion = ServiceConstants.StateSchemaVersion };
 
+        /// <summary>
+        /// 把状态里的**每盘派生快照**灌进配置条目（<see cref="L2DiskConfig.OwnerHash"/> /
+        /// <see cref="L2DiskConfig.BytesPerSector"/> 是运行期字段，不写 config.json）。
+        /// </summary>
+        public static void ApplySnapshots(DiskConfig config, AppState state)
+        {
+            foreach (L2DiskConfig entry in config.L2Disks)
+            {
+                L2DiskSnapshot? snapshot = state.FindSnapshot(entry.DiskIdentity);
+                if (snapshot == null) continue;
+                entry.OwnerHash = snapshot.OwnerHash;
+                entry.BytesPerSector = snapshot.BytesPerSector;
+            }
+        }
+
+        /// <summary>把配置条目里的派生数据回写到状态（保存 state.json 之前调用）</summary>
+        public static void CaptureSnapshots(DiskConfig config, AppState state)
+        {
+            state.L2DiskSnapshots.Clear();
+            foreach (L2DiskConfig entry in config.L2Disks)
+            {
+                if (string.IsNullOrEmpty(entry.DiskIdentity)) continue;
+                if (entry.OwnerHash == 0 && entry.BytesPerSector <= 0) continue;
+                state.L2DiskSnapshots.Add(new L2DiskSnapshot
+                {
+                    DiskIdentity = entry.DiskIdentity,
+                    OwnerHash = entry.OwnerHash,
+                    BytesPerSector = entry.BytesPerSector
+                });
+            }
+        }
+
         private static AppState ResetToDefault(string reason)
         {
             LastResetReason = reason;
             try
             {
-                if (File.Exists(StatePath)) File.Move(StatePath, StatePath + ".old", overwrite: true);
+                if (File.Exists(StatePath))
+                {
+                    string oldPath = StatePath + ".old";
+                    if (File.Exists(oldPath)) File.Move(oldPath, oldPath + ".prev", overwrite: true);
+                    File.Move(StatePath, oldPath, overwrite: true);
+                }
             }
             catch
             {

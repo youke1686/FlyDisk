@@ -25,6 +25,16 @@ namespace ISCSI.Server
 
             ISCSISession session = connection.Session;
 
+            // FlyDisk 安全加固：对端声明的长度必须先做范围校验，否则 (int)ExpectedDataTransferLength
+            // 会转成负数 / 超大值并在 Array.Resize 处崩溃整个进程。
+            const uint MaxExpectedDataTransferLength = 256u * 1024u * 1024u;
+            if (command.ExpectedDataTransferLength > MaxExpectedDataTransferLength ||
+                command.DataSegmentLength > command.ExpectedDataTransferLength)
+            {
+                throw new InvalidOperationException(
+                    $"Invalid SCSI transfer length: expected={command.ExpectedDataTransferLength}, received={command.DataSegmentLength}");
+            }
+
             if (command.Write && command.DataSegmentLength < command.ExpectedDataTransferLength)
             {
                 uint transferTag = session.GetNextTransferTag();

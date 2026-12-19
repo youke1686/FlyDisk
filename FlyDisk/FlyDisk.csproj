@@ -19,9 +19,9 @@
          预发布标记只挂在 Version 上（它同时是「产品版本」InformationalVersion）——
          于是 exe 属性里看到的是「0.1.2-beta」，而程序集绑定用的仍是 0.1.2.0。
          首版 Beta，后续升版只改这三行即可。 -->
-    <Version>0.9.0-beta</Version>
-    <AssemblyVersion>0.9.0.0</AssemblyVersion>
-    <FileVersion>0.9.0.0</FileVersion>
+    <Version>0.2.0-beta</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
     <!-- 未托管内存池（CacheService 的指针操作）与物理盘原始扇区读写（PhysicalDiskHandle）都需要 -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- requireAdministrator：整盘脱机与独占打开物理盘都要求管理员 -->
@@ -78,6 +78,10 @@
 
     <!-- LGPL / GPL 等许可证全文：随构建/发布输出复制，满足第三方许可证随分发附带全文的要求。 -->
     <Content Include="Licenses\**" CopyToOutputDirectory="PreserveNewest" />
+
+    <!-- 本项目自身的 GPL-3.0 全文与第三方组件声明：同样随输出/发布包分发。 -->
+    <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

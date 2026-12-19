@@ -18,6 +18,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 
 namespace FlyDisk.Models
 {
@@ -35,62 +36,58 @@ namespace FlyDisk.Models
         /// <summary>最近一次"出厂重置"的原因（供启动流程落诊断日志；空 = 没有重置）</summary>
         public static string LastResetReason { get; private set; } = string.Empty;
 
-        /// <summary>最近一次旧版配置迁移的说明（空 = 没有迁移）；供启动流程提示一次。</summary>
-        public static string LastMigrationNotice { get; private set; } = string.Empty;
-
         public static DiskConfig Load()
         {
             LastResetReason = string.Empty;
-            LastMigrationNotice = string.Empty;
+
+            // 只有「文件不存在」或「内容确实解析不了 / 版本不符」才按出厂默认处理；
+            // 读取时的 IO 失败（被杀软/备份程序短暂占用等）绝不能当成配置损坏去重置并覆盖备份。
+            string json;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(ConfigPath)) return NewDefault();
+                    json = File.ReadAllText(ConfigPath);
+                    break;
+                }
+                catch (FileNotFoundException)
+                {
+                    return NewDefault();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt < 3)
+                    {
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    throw new IOException(
+                        $"读取 config.json 失败（文件可能被占用或无权限），为避免丢失配置已中止本次启动：{ex.Message}", ex);
+                }
+            }
+
+            DiskConfig? config;
             try
             {
-                if (!File.Exists(ConfigPath)) return NewDefault();
-
-                string json = File.ReadAllText(ConfigPath);
-                DiskConfig? config = JsonSerializer.Deserialize<DiskConfig>(json);
-                if (config == null)
-                {
-                    return ResetToDefault("config.json 解析结果为空");
-                }
-                if (TryMigrate(config, out string migrationNotice))
-                {
-                    LastMigrationNotice = migrationNotice;
-                    Save(config, out _);
-                    return config;
-                }
-                if (config.SchemaVersion != ServiceConstants.ConfigSchemaVersion)
-                {
-                    return ResetToDefault(
-                        $"config.json 版本 {config.SchemaVersion} != {ServiceConstants.ConfigSchemaVersion}");
-                }
-                return config;
+                config = JsonSerializer.Deserialize<DiskConfig>(json);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
             {
-                // 用户手改坏了也走这里：保留旧文件、出厂重置，不把程序卡死在启动阶段
+                // 用户手改坏了：保留旧文件、出厂重置，不把程序卡死在启动阶段
                 return ResetToDefault(ex.Message);
             }
-        }
 
-        /// <summary>
-        /// W8.2-10（C-4）：v2 -> v3 保留用户配置的迁移；返回 true 表示已迁移并需要写回。
-        /// v3 没有新增必填字段：旧配置里的 L1MaxBytes=0 仍表示"自动 25% 物理内存"，
-        /// 迁移只升级版本号并在启动时给一次变更提示。
-        /// </summary>
-        internal static bool TryMigrate(DiskConfig config, out string notice)
-        {
-            notice = string.Empty;
-            if (config.SchemaVersion == ServiceConstants.ConfigSchemaVersion) return false;
-            // 2026-12-19 减法版：v2/v3 旧配置迁移到 v4 **只升级版本号**，
-            // 不再关闭 L1 读缓存与预热（默认开启，见 DiskConfig.EnableMemoryCache）；其它用户配置原样保留。
-            if (config.SchemaVersion == 2 || config.SchemaVersion == 3)
+            if (config == null)
             {
-                int oldVersion = config.SchemaVersion;
-                config.SchemaVersion = ServiceConstants.ConfigSchemaVersion;
-                notice = $"config.json 已从版本 {oldVersion} 迁移到 {ServiceConstants.ConfigSchemaVersion}（其它配置保留）";
-                return true;
+                return ResetToDefault("config.json 解析结果为空");
             }
-            return false;
+            if (config.SchemaVersion != ServiceConstants.ConfigSchemaVersion)
+            {
+                return ResetToDefault(
+                    $"config.json 版本 {config.SchemaVersion} != {ServiceConstants.ConfigSchemaVersion}");
+            }
+            return config;
         }
 
         /// <summary>
@@ -127,7 +124,12 @@ namespace FlyDisk.Models
             LastResetReason = reason;
             try
             {
-                if (File.Exists(ConfigPath)) File.Move(ConfigPath, ConfigPath + ".old", overwrite: true);
+                if (File.Exists(ConfigPath))
+                {
+                    string oldPath = ConfigPath + ".old";
+                    if (File.Exists(oldPath)) File.Move(oldPath, oldPath + ".prev", overwrite: true);
+                    File.Move(ConfigPath, oldPath, overwrite: true);
+                }
             }
             catch
             {

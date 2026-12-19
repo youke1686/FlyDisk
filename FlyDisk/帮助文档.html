@@ -411,12 +411,12 @@
                 <ul>
                     <li class="toc-h3"><a href="#mainui-zh">主界面说明</a></li>
                     <li class="toc-h3"><a href="#start-zh">启动加速与选盘</a></li>
-                    <li class="toc-h3"><a href="#modes-zh">两种模式</a></li>
                     <li class="toc-h3"><a href="#settings-zh">设置界面</a></li>
                     <li class="toc-h3"><a href="#inspector-zh">检查器</a></li>
                     <li class="toc-h3"><a href="#verify-zh">校验 L2</a></li>
                     <li class="toc-h3"><a href="#reonline-zh">重新联机硬盘</a></li>
                     <li class="toc-h3"><a href="#occupy-zh">占用查询</a></li>
+                    <li class="toc-h3"><a href="#remote-zh">远程加速</a></li>
                 </ul>
             </div>
         </li>
@@ -551,6 +551,7 @@
 
 <div class="tip">
   <p>加速效果取决于你的访问是否「有热点缓存」。反复打开同一个软件、反复读同一批文件时最明显；全盘顺序读写这类没有重复的场景，加速收益有限。</p>
+  <p>目前不支持开机自启、自动加速，需要的话可以自己用 AI 随便贡献点代码&nbsp;</p>
 </div>
 
 <h2 id="cache-zh">两级缓存 L1 / L2</h2>
@@ -564,18 +565,18 @@
 </table>
 
 <h3>缓存怎么工作</h3>
-<p>读缓存与三档写入策略（详见下方「三档模式」）。当系统需要读取硬盘中的数据时：</p>
+<p>我们目前只支持读缓存。当系统需要读取硬盘中的数据时：</p>
 <p>系统默认行为：直接从源盘读取（会有少量内存缓存，但通常可以忽略）</p>
 <p>我们的行为：优先从 L1 L2 中读取数据，若 L1 L2 中均没有对应数据，才回到源盘读取数据，并同时直接存放到 L1 中，按需存放到 L2 中以便下次读取到相同数据时的加速</p>
 <p>L2 缓存是按需增长的：只有真正读到的数据才会写进 L2，容器也随写入逐步扩大，不会预先占满你设定的预算。</p>
-<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数可读、可靠且没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、读不到计数、没有可用基线或计数未被证明可靠</strong>则一律视为不可信（内建盘 / 桥接盘 / 可移动盘同一口径，不再自动放行），在强警告框里让你选择校验 / 清空 / 中止。可移动设备在计数可读且未变化时不再每次强制校验；<strong>没有基线的桥接盘 / 读不到计数的盘每次启动都要校验</strong>。</div>
-<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数或没有基线，不论内建、可移动还是热插拔，都会在每次启动时按不可信处理并要求校验 / 清空 / 中止。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
+<div class="note">L2 能跨重启保留。程序在正常停止时记下源盘的 SMART 累计写入计数；下次启动会再读一次——<strong>计数没变</strong>就说明程序没运行时没人写过这块盘，直接采信；<strong>计数变了、盘启动时联机、或读不到计数</strong>则弹窗让你选择校验 / 清空 / 中止。<strong>可移动设备</strong>（USB、1394、SD、读卡器）在计数可读且未变化时<strong>不再每次强制校验</strong>；只有读不到计数时才回退到原来的保守口径。</div>
+<div class="warn"> <strong>⚠ 注意：</strong>程序<strong>能发现</strong>大部分“程序没运行时盘被写过”的情况（借助磁盘自身的写入计数），但不是所有 USB 桥 / 硬盘都提供这个计数。若某块盘读不到计数，可移动 / 热插拔设备仍会在每次启动时要求你确认。拿不准时，手动触发一轮 L2 校验永远是最稳的。</div>
 
 <h2 id="mainui-zh">主界面说明</h2>
 
 <table>
     <tr><th>区域</th><th>作用</th></tr>
-    <tr><td>菜单栏</td><td>设置 / 模式 / 检查器 / L2 管理 / 校验 L2 / 重新联机硬盘 / 占用查询 / 🌍 语言。加速运行中，部分入口会暂时禁用。</td></tr>
+    <tr><td>菜单栏</td><td>设置 / 检查器 / 校验 L2 / 重新联机硬盘 / 占用查询 / 远程 / 🌍 语言。加速运行中，部分入口会暂时禁用。</td></tr>
     <tr><td>主按钮</td><td>「启动加速」↔「停止加速」等。负责主要功能。</td></tr>
     <tr><td>状态行</td><td>显示 iSCSI 地址、当前连接数、链路状态等少量运行状态指示信息。</td></tr>
 <tr><td>日志区</td><td>运行过程中的提示与错误。</td></tr>
@@ -612,27 +613,15 @@
 </ul>
 <p>「校验 L2」同样会在打开校验窗口前做一次检查（校验也要把源盘脱机），选项为「继续校验 / 终止校验」。</p>
 
-<h2 id="modes-zh">三档模式（安全 / 极速 / 极速·断电保护）</h2>
-<p>点击菜单栏的「<strong>模式</strong>」直接打开模式管理，按盘设置；未配置的盘默认<strong>安全模式</strong>。为避免启停竞态，<strong>加速运行中不能改模式</strong>，保存后下一次启动生效。</p>
-<ul>
-    <li><strong>安全模式</strong>：写透传 + 保守读；适合文档、邮件、账本等不能丢的数据。512 B / 非对齐的部分写如果命中缓存，会先拼成整块再刷新，不再把整块作废。</li>
-    <li><strong>极速模式</strong>：读侧 L2 激进准入、顺序流采样 1/16、read-around 32 块（只填 L1）；<strong>写侧已启用 RAM 写回</strong>——整块写先确认到内存并立即返回（部分写需先读旧块再打补丁），后台在“写回窗口”（默认 2 秒）内按 LBA 合并落盘；脏数据上限 = min(物理内存/8, 2 GiB)。<strong>没有「极速·断电保护」时（无可用 L2 或只选了极速档）写回只在 RAM，断电、蓝屏或进程被强杀会丢掉窗口内已确认的写</strong>：模式管理里该状态会红字提示，启动前也必须经过红字强确认（保留该模式，不禁止）。</li>
-    <li><strong>掉电保护 / 写回窗口</strong>：窗口可在模式管理里改（500–10000 ms）。勾选「掉电保护」（需该盘有 L2 缓存卷）后，写请求先追加到 <code>wb.journal</code> 并落盘，再确认。崩溃 / 断电后下次启动会<strong>无条件</strong>定位并处理这块盘的写回日志（不依赖本次模式或是否启用 L2）：非空日志一律弹出强警告，三选——<strong>重放</strong> / <strong>忽略这些写</strong>（需再次确认永久丢失 N 块）/ <strong>先终止</strong>（默认）；重放成功后才自动截断日志，重放后 L2 账本标记为“需校验”。不勾选则只保证“窗口内可能丢”，文件系统仍不会因此损坏。「L2 管理」清空缓存<strong>永不删除 <code>wb.journal</code></strong>（日志按下次启动的强警告流程处理）。</li>
-    <li>极速模式固定 L1 水位 85% / 95%、L2 保守线 95%、ghost 2.0；设置页里的 L1 / L2 调参只影响安全模式。</li>
-<li>状态栏会显示「安全 N · 极速 M · 保护 K」；检查器详细页也会列出当前会话的模式与读/写策略。</li>
-</ul>
 <h2 id="settings-zh">设置界面</h2>
 <p>通过菜单「<strong>设置</strong>」打开，窗口分「<strong>基础</strong>」（左）与「<strong>高级</strong>」（右）两栏。</p>
 
 <h3>基础</h3>
 <ul>
-    <li><strong>启用 L1 缓存</strong>：默认<strong>关闭</strong>（2026-12 起采用 L1 方案 A；旧配置升级时会自动关闭并提示）。开启后使用内存 L1 读缓存与预热；关闭不影响 L2、RAM 写回缓冲与写回日志。</li>
+    <li><strong>启用 L1 缓存</strong>：默认<strong>开启</strong>。关掉后不再用 L1 缓存，不影响 L2。</li>
     <li><strong>开始淘汰阈值（整机内存使用率）</strong>：默认 <code>80%</code>。系统内存使用率超过它时，开始淘汰冷块以释放内存。</li>
     <li><strong>停止缓存阈值（整机内存使用率）</strong>：默认 <code>90%</code>。若数据量过大无法及时淘汰，超过它时暂停接受新的缓存数据。需保持「淘汰 &lt; 停止」。</li>
-    <li><strong>L1 上限</strong>：L1 最多占用的内存。<code>0</code> = 自动取物理内存的 <code>25%</code>（最低 256 MiB）；也可填一个 GiB 值。勾选「按水位（不限）」则取消硬上限，只按上面两条水位淘汰。上限约束的是已分配的 Slab，调整后下次启动生效。旧版 config.json 升级时会保留原配置并提示这一默认值。</li>
-    <li><strong>启动后预热</strong>：默认关闭（且仅在启用 L1 缓存时可用），只对<strong>极速模式</strong>生效。启动后延迟 10 秒，优先取 L2 中访问过两次以上的热块；若没有则优先取访问过一次的块（freq≥1），仍没有（第一遍刚写满 L2）才退化为全部已填充块，且上限为 min(1M 块, L1 容量的 1/4)。按约 100 MB/s 顺序读回 L1；<strong>只读 L2，不回源盘、不写 L2</strong>。安全模式始终不预热；状态栏显示“预热 x%”，停止加速即可取消。</li>
     <li><strong>L2 摘要 + 「L2 管理」</strong>：这里只显示"已为几块盘配置 L2、合计上限"，具体的 L2 所在卷与上限在「L2 管理」里按盘维护（见下）。</li>
-    <li><strong>「模式管理」</strong>：与 L2 管理并排，按盘选择安全 / 极速；它有自己的「确定」，点确定后立即生效并保存，不随设置窗口的「取消」回滚。</li>
     <li><strong>预计额外内存</strong>：除了缓存占用的部分外，为了加速所必须的内存占用。调整参数时请避免这个数字占用你的太多内存。由于实际使用时缓存会动态变化等，计算结果仅供参考。</li>
 </ul>
 
@@ -642,6 +631,7 @@
     <li><strong>启用自动 iSCSI 登录</strong>：仅供调试或特殊情况使用，默认<strong>开启</strong>。开启时程序启动 target 后会自动连接，盘符直接回来。关闭后 target 照常监听，但需要你到系统自带的「iSCSI 发起程序」手动连接。</li>
     <li><strong>L1 调参、L2 调参</strong>：一般无需修改。如果你对我们的缓存淘汰算法有很深的了解，希望改变参数尝试更多组合，可以试试。</li>
     
+    <li><strong>远程</strong>：远程服务监听端口与上次的对端地址（仅「远程」实验性功能使用）。</li>
 </ul>
 
 <h3 id="set-l2-zh">L2 管理（每盘独立配置）</h3>
@@ -655,13 +645,11 @@
     <li><strong>启用</strong>：临时关闭这块盘的 L2（只跑 L1）。缓存文件会保留；若账本仍有效，下次启动这块盘时会先询问（继续会把它标记为待校验）；已经失效的账本不会再提示。重新启用时可能需要校验。</li>
     <li><strong>已初始化</strong>（缓存文件已建立）的行，<strong>要加速的盘</strong>与 <strong>L2 所在卷</strong>会显示为文字、不能修改；需要改的话先「清空缓存内容」或删除该行。</li>
     <li><strong>状态</strong>：指示出这个 L2 缓存文件是否能够正常运行；「待校验」表示账本已失效，下次启用需要校验。</li>
-    <li><strong>索引内存预算</strong>：启动前会按“槽数 × 58 B + ghost × 40 B”估算常驻内存；超过物理内存的 10% 会拒绝启动，并提示你把块大小调大或降低 L2 上限。这是为了避免极端配置在启动时分配几十 GB 数组。</li>
 <li><strong>新建</strong>：末尾加一行空行，从下拉里选盘、选 L2 所在卷、填上限。</li>
     <li><strong>删除</strong>：移除这一行<strong>并删除它的缓存文件</strong>，释放硬盘空间。</li>
-    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容（容器/索引），实占归 0；<strong>写回日志 <code>wb.journal</code> 会被保留</strong>，按下次启动的强警告流程处理；下次加速会自动重建。</li>
+    <li><strong>清空缓存内容</strong>：保留配置，只删缓存内容，实占归 0；下次加速会自动重建。</li>
     
     
-    <li><strong>选中一行</strong>后，窗口底部会显示这一行的完整详情（盘、卷、上限、实占、块大小、索引内存、启用、状态），列太窄时也可以在这里看全并复制。</li>
     <li>修改完成后点<strong>「确定」</strong>保存，「取消」或直接关闭窗口不生效。</li>
 </ul>
 <p class="tip">&nbsp;L2 文件不会预先占满空间上限：随实际写入逐步增长，用多少占多少，未用到的空间用户仍可自由使用。</p>
@@ -711,7 +699,6 @@
 </ul>
 
 <div class="note">联机后，这块盘就<strong>脱离本程序控制</strong>了，可能被其他程序写入。如果你启用了 L2 缓存，<strong>下次启动加速需要强制校验 L2</strong>（可能花一两分钟）。程序会给出这条提醒。</div>
-<div class="note"><strong>运行中双写守卫：</strong>加速期间如果源盘被系统重新联机，或出现另一块同型号/序列号且在线的盘，程序会立即<strong>冻结所有新写入</strong>并弹窗/红字告警——此时读还能继续，但请按提示尽快停止加速。正常的 iSCSI 克隆盘不会误报。</div>
 
 <h2 id="occupy-zh">占用查询</h2>
 
@@ -726,6 +713,37 @@
 <div class="note">「未发现占用」不等于绝对没有：文件系统挂载、系统服务等仍可能占着这块盘。选盘框信息区底部的署名说明本功能基于 <strong>Handle2</strong> 开源项目（MIT 许可证）。</div>
 
 <p>「启动加速」与「校验 L2」在脱机前也会自动调用这套检查：结果框顶部会用红色标出被占用的盘，并让你选择继续还是终止。</p>
+
+<h2 id="remote-zh">远程加速（实验性）</h2>
+
+<div class="warn">
+    <p> <strong>⚠ 实验性特性</strong>：正在开发中，尚未经过充分验证。不保证功能可用（可能配不上对、可能中途断开、可能长时间无响应）；不保证数据安全（通道<strong>不加密</strong>；同意对端要盘时，本机会把整块物理盘脱机后交出去，对方写入的内容与程序自身的缺陷都可能损坏盘上数据）。<strong>不要使用，</strong>如果不小心点到请点击「取消」。 </p>
+    <p>如果实在希望有这个功能可以去提交 issue 或者直接用 AI 给我们贡献一点代码&nbsp;</p>
+</div>
+
+<p>远程功能用于把<strong>另一台机器</strong>上的一块物理盘，通过网络借到本机来加速（或反过来把本机磁盘借给对方）。</p>
+
+<h3>服务端（提供盘的一方）</h3>
+<ol>
+    <li>打开菜单「<strong>远程</strong>」，在弹窗里选「<strong>开放远程服务（本机监听，等对方来配对）</strong>」。</li>
+    <li>填「监听端口」（默认 <code>10808</code>），点「<strong>开放远程服务</strong>」。</li>
+    <li>有客户端请求使用某块盘时，本机会弹窗请你确认「是否信任并同意脱机」。</li>
+</ol>
+
+<h3>客户端（使用盘的一方）</h3>
+<ol>
+    <li>选「<strong>配对远程服务（连接到对方）</strong>」。</li>
+    <li>填「对端地址」，格式为 <code>主机:端口</code>（例如 <code>192.168.1.5:10808</code>），点「<strong>配对远程服务</strong>」。</li>
+    <li>配对成功后，点「启动加速」会列出<strong>对端的磁盘清单</strong>，选一块即可。之后与本地加速的操作一致。</li>
+</ol>
+
+<h3>断开与提醒</h3>
+<ul>
+    <li>点「<strong>断开</strong>」结束配对。</li>
+    <li>仍处于配对状态时，关闭远程服务会被拒绝——请先断开配对。</li>
+    <li>远程形态目前<strong>不支持逐块校验 L2</strong>；L2 不匹配时只能选择「清空重建」。</li>
+    <li>任何能连到本机的人都能「列出」磁盘清单，但真正使用某块盘仍需你在弹窗上逐次确认。</li>
+</ul>
 
 <h2 id="tray-zh">托盘与退出</h2>
 <ul>
@@ -754,8 +772,8 @@
 <p>拿不准时：在「不匹配」弹窗选「否」中止启动，再到菜单「校验 L2」逐块比对、修复后再启动，是最稳的一步。</p>
 
 <h3 id="l2-bypass-zh">读不到 SMART 计数时：允许无视风险启动（隐藏选项）</h3>
-<p>如果某块盘（内建 / 桥接 / 可移动 / 热插拔）每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
-<p>首次生效时程序会弹出一个风险确认框；确认后，不可信强警告（深红对话框）里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“损坏 / 旧格式 / 上次没有正常关服”</strong>。每次选择「无视风险启动」都会把盘身份、时间与原因写入 <code>state.json</code> 和诊断日志作为审计记录。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
+<p>如果某块可移动 / 热插拔盘每次启动都提示“无法确认 L2 缓存是否仍然有效”，而你自己确定它不会在别的电脑或别的系统里被写入，可以在 <code>%ProgramData%\FlyDisk\config.json</code> 中把 <code>"AllowRiskBypass"</code> 设为 <code>true</code>，然后重新启动程序。</p>
+<p>首次生效时程序会弹出一个风险确认框；确认后，不可信提示里会多出「无视风险启动」这一项。它只覆盖“启动时联机 / 计数变化 / 计数不可读 / 没有基线”，<strong>不覆盖“上次没有正常关服”</strong>。把开关改回 <code>false</code>（或在确认框里选「恢复关闭」）后，这一项会消失。</p>
 <div class="warn"><strong>⚠ 注意：</strong>选「无视风险启动」意味着你接受“这块盘可能在别处被写过、而程序看不出来”的风险；如果缓存已经过期，程序可能返回过期数据。拿不准时不要用它，直接校验或清空。</div>
 
 <h3>启动时提示 L2 容量要放大 / 缩小，或说受缓存盘空间限制？</h3>
@@ -772,11 +790,6 @@
 
 <h3>启动失败，说盘被占用 / 无法独占打开？</h3>
 <p>说明盘正在被使用，确认没有别的程序（备份软件、杀毒软件、另一个 FlyDisk 实例）正在使用该盘，再重试。</p>
-
-<h3>停止加速失败，说“盘可能仍被程序占用”（0xEFFF0040）？</h3>
-<p>这是 Windows 的保护：还有程序打开着这块盘上的文件时，系统拒绝把 iSCSI 设备从设备栈移除。弹窗正文会列出扫描到的占用进程（名称 + PID），完整清单在 <code>debug-security.log</code> 的“停止占用诊断”行。</p>
-<p>请关闭这些程序后再点「停止加速」。常见占用者：游戏 / 启动器、资源管理器窗口、杀毒 / 索引服务、<strong>网盘同步（如夸克网盘，它会直接打开卷）</strong>、<strong>任务管理器（“性能”页会占用物理盘）</strong>、磁盘检测工具。它们有时持有的是“裸卷 / 裸盘”句柄，不一定有打开的文件，所以扫描结果里会显示成 <code>\\.\PhysicalDriveN</code> 或卷设备名。</p>
-<p>如果确实关不掉，可选「强制停止」——它会立即断开连接，正在使用这块盘的程序可能报错，但缓存账本仍会正常落盘。</p>
 
 <h3>提示自动 iSCSI 登录失败（或你已关闭自动登录）？</h3>
 <p>先到「设置」关闭「启用自动 iSCSI 登录」并重新启动加速；启动成功后，到「开始菜单 → Windows 管理工具 → iSCSI 发起程序」手动连接目标（错误提示里会给出目标 IQN 与端点）。首次使用 iSCSI 发起程序的方法如下：</p>
@@ -847,12 +860,12 @@
                 <ul>
                     <li class="toc-h3"><a href="#mainui-en">Main Window</a></li>
                     <li class="toc-h3"><a href="#start-en">Starting &amp; Choosing a Disk</a></li>
-                    <li class="toc-h3"><a href="#modes-en">Two Modes</a></li>
-  <li class="toc-h3"><a href="#settings-en">Settings</a></li>
+                    <li class="toc-h3"><a href="#settings-en">Settings</a></li>
                     <li class="toc-h3"><a href="#inspector-en">Inspector</a></li>
                     <li class="toc-h3"><a href="#verify-en">Verify L2</a></li>
                     <li class="toc-h3"><a href="#reonline-en">Re-online a Disk</a></li>
                     <li class="toc-h3"><a href="#occupy-en">Disk Usage</a></li>
+                    <li class="toc-h3"><a href="#remote-en">Remote Acceleration</a></li>
                 </ul>
             </div>
         </li>
@@ -986,6 +999,7 @@
 
 <div class="tip">
   <p>Speedup depends on whether your workload has "hot spots". Repeatedly opening the same app or reading the same files benefits most; a purely sequential full-disk read/write with no reuse gains little.</p>
+  <p>Start-on-boot and auto-acceleration are not supported yet; if you want them, you are welcome to contribute a bit of code with AI.&nbsp;</p>
 </div>
 
 <h2 id="cache-en">Two Cache Levels: L1 / L2</h2>
@@ -999,18 +1013,18 @@
 </table>
 
 <h3>How caching works</h3>
-<p>Read caching plus three write tiers (see "Three Tiers" below). When the system needs to read data from the disk:</p>
+<p>For now we only support read caching. When the system needs to read data from the disk:</p>
 <p>Default system behavior: read straight from the source disk (there is a small amount of memory caching, usually negligible).</p>
 <p>Our behavior: prefer reading from L1 / L2; only when the data is in neither do we fall back to the source disk, and then we store it directly into L1 and, as needed, into L2, so that reading the same data next time is accelerated.</p>
 <p>The L2 cache grows on demand: only data that is actually read is written into it, and the container expands as it is written to — it does not occupy the whole limit up front.</p>
-<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>readable, reliable and unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, counter unreadable, no usable baseline, or counter not proven reliable</strong> is treated as untrusted (same rule for internal / bridge / removable disks, no automatic pass), and a strong warning offers verify / clear / abort. Removable devices are no longer verified on every start when the counter is readable and unchanged; <strong>bridge disks with no baseline / disks with unreadable counters must be verified on every start</strong>.</div>
-<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable or there is no baseline, internal / removable / hot-pluggable disks are all treated as untrusted on every start and require verify / clear / abort. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
+<div class="note">L2 survives reboots. On a clean stop the program records the source disk's SMART cumulative write counter; on the next start it reads it again — <strong>unchanged means nobody wrote to the disk while the program was not running</strong>, so the cache is trusted; <strong>changed, disk online at startup, or counter unreadable</strong> brings up the verify / clear / abort dialog. <strong>Removable devices</strong> (USB, 1394, SD, card readers) are <strong>no longer verified on every start</strong> when the counter is readable and unchanged; only when the counter is unavailable does the old conservative rule apply.</div>
+<div class="warn"> <strong>⚠ Note:</strong> the program <strong>can detect</strong> most cases where the disk was written while it was not running (using the disk's own write counter), but not every USB bridge / drive exposes that counter. When it is unavailable, removable / hot-pluggable disks still ask you on every start. If in doubt, manually running a round of L2 verification is always the safest choice.</div>
 
 <h2 id="mainui-en">Main Window</h2>
 
 <table>
     <tr><th>Area</th><th>Purpose</th></tr>
-    <tr><td>Menu bar</td><td>Settings / Mode / Inspector / L2 Management / Verify L2 / Re-online Disk / Disk Usage / 🌍 Language. Some entries are temporarily disabled while acceleration is running.</td></tr>
+    <tr><td>Menu bar</td><td>Settings / Inspector / Verify L2 / Re-online Disk / Disk Usage / Remote / 🌍 Language. Some entries are temporarily disabled while acceleration is running.</td></tr>
     <tr><td>Main button</td><td>"Start Acceleration" ↔ "Stop Acceleration", etc. Handles the main functions.</td></tr>
     <tr><td>Status line</td><td>Shows a few run-state indicators such as the iSCSI address, the current connection count and the link state.</td></tr>
     <tr><td>Log box</td><td>Notices and errors during operation.</td></tr>
@@ -1048,27 +1062,15 @@
 </ul>
 <p>"Verify L2" performs the same check before opening the verification window (verification also takes the source disk offline), with "Continue Verification / Abort Verification".</p>
 
-<h2 id="modes-en">Three Tiers (Safe / Speed / Speed·Protected)</h2>
-<p>Click "<strong>Mode</strong>" in the menu bar to open Mode Management directly and set modes per disk. A disk without an entry defaults to <strong>Safe</strong>. To avoid start/stop races, modes <strong>cannot be changed while acceleration is running</strong>; saved changes apply on the next start.</p>
-<ul>
-    <li><strong>Safe</strong>: write-through + conservative reads; for documents, mail, ledgers and anything you cannot lose. A 512 B / unaligned partial write that hits the cache is merged into the whole block and refreshed instead of invalidating the whole block.</li>
-    <li><strong>Speed</strong>: read side uses aggressive L2 admission, sequential-stream sampling 1/16, and 32-block read-around (L1 only); the <strong>write side uses RAM write-back</strong> — full-block writes are acknowledged into RAM immediately (partial writes read the old block and patch it first), then flushed in the background within the "write window" (default 2 s), merged in LBA order. Dirty cap = min(physical RAM / 8, 2 GiB). <strong>Without Speed·Protected (no usable L2 or the plain Speed tier), writes live only in RAM: power loss, bluescreen, or force-kill loses acknowledged writes in the window.</strong> Mode Management shows this in red and startup requires a red strong confirmation (the mode is kept, not banned).</li>
-    <li><strong>Power-loss protection / write window</strong>: the window is configurable in Mode Management (500–10000 ms). With <strong>write-back protection</strong> enabled (requires an L2 cache volume for that disk), each write is appended to <code>wb.journal</code> and flushed before it is acknowledged. After a crash/power loss, the next startup <strong>always</strong> locates and handles that disk's journal (regardless of the current mode or whether L2 is enabled): any non-empty journal shows a strong warning with three choices — <strong>Replay</strong> / <strong>Ignore these writes</strong> (requires a second confirmation that N blocks will be permanently lost) / <strong>Abort</strong> (default); the journal is truncated only after a successful replay, and the L2 ledger is marked "needs verification". Without it, writes inside the window may be lost, but the filesystem is not corrupted by the cache itself. Clearing L2 in L2 Management <strong>never deletes <code>wb.journal</code></strong> (the journal is handled by the startup strong-warning flow).</li>
-    <li>Speed mode fixes L1 watermarks 85% / 95%, L2 conservative line 95%, ghost 2.0; the L1/L2 tuning fields in Settings affect Safe mode only.</li>
-<li>The status bar shows "Safe N · Speed M · Protected K"; the Inspector detail page also lists the session mode and read/write policies.</li>
-</ul>
 <h2 id="settings-en">Settings</h2>
 <p>Open it from the "<strong>Settings</strong>" menu. The window has two columns: <strong>Basic</strong> (left) and <strong>Advanced</strong> (right).</p>
 
 <h3>Basic</h3>
 <ul>
-    <li><strong>Enable L1 cache</strong>: <strong>off</strong> by default (L1 Option A adopted in Dec 2026; existing configs are migrated off with a notice). Turning it on enables the in-memory L1 read cache and preheat; turning it off does not affect L2, the RAM write-back buffer, or the write-back journal.</li>
+    <li><strong>Enable L1 cache</strong>: <strong>on</strong> by default. Turning it off stops using the L1 cache; it does not affect L2.</li>
     <li><strong>Eviction start threshold (overall system memory usage)</strong>: default <code>80%</code>. When system memory usage exceeds it, cold blocks start being evicted to free memory.</li>
     <li><strong>Stop caching threshold (overall system memory usage)</strong>: default <code>90%</code>. If too much data cannot be evicted in time and usage exceeds it, new cache data stops being accepted. Keep "eviction &lt; stop".</li>
-    <li><strong>L1 limit</strong>: maximum memory L1 may use. <code>0</code> = automatic 25% of physical RAM (minimum 256 MiB), or enter a GiB value. Tick "Watermark only (no cap)" to remove the hard cap and rely on the two watermarks above. The cap applies to allocated Slabs and takes effect on the next start. When upgrading an old config.json, existing settings are preserved and this default is explained once.</li>
-    <li><strong>Preheat after start</strong>: disabled by default (and only available when L1 cache is enabled), and applies to <strong>Speed mode only</strong>. After a 10 s delay, blocks accessed at least twice in L2 are preferred; if there are none, blocks accessed once (freq≥1) are preferred, and only if those are also absent (L2 was just filled in one pass) are all populated L2 blocks used, capped at min(1M blocks, L1 capacity / 4). They are read back into L1 at about 100 MB/s. <strong>L2 reads only: no source reads, no L2 writes.</strong> Safe mode never preheats; the status bar shows "preheat x%", and stopping acceleration cancels it.</li>
     <li><strong>L2 summary + "L2 Management"</strong>: only shows how many disks have L2 configured and their total limit; per-disk volumes and limits are maintained in "L2 Management" (see below).</li>
-    <li><strong>"Mode Management"</strong>: next to L2 Management; choose Safe / Speed per disk. It has its own "OK" which applies and saves immediately; cancelling Settings does not roll it back.</li>
     <li><strong>Estimated extra memory</strong>: memory required for acceleration in addition to the cache itself. Avoid letting this number take too much of your RAM; actual cache usage changes dynamically, so the result is only an estimate.</li>
 </ul>
 
@@ -1077,6 +1079,7 @@
     <li><strong>iSCSI endpoint</strong>: listen address (default <code>127.0.0.1</code>) and port (default <code>3260</code>, range 1–65535). Loopback only; leave it alone unless it conflicts with an existing iSCSI setup.</li>
     <li><strong>Log in to iSCSI automatically</strong>: for debugging or special cases only, <strong>on</strong> by default. When on, the program connects automatically right after starting the target, so the drive letters come back immediately. When off, the target still listens, but you must connect manually from the Windows "iSCSI Initiator".</li>
     <li><strong>L1 tuning, L2 tuning</strong>: normally no need to change. If you know our eviction algorithms very well and want to try other parameter combinations, you can experiment.</li>
+    <li><strong>Remote</strong>: remote service listen port and the last peer address (used only by the experimental "Remote" feature).</li>
 </ul>
 
 <h3 id="set-l2-en">L2 Management (per-disk)</h3>
@@ -1090,11 +1093,9 @@
     <li><strong>On</strong>: temporarily turn L2 off for this disk (L1 only). The cache file is kept; if the ledger is still valid, starting this disk asks first (continuing marks it as needing verification), while an already-invalid ledger is not prompted again. Re-enabling may require verification.</li>
     <li>Once a cache is <strong>initialized</strong> (the cache file has been created), <strong>Disk to accelerate</strong> and <strong>L2 volume</strong> are shown as plain text and cannot be changed; to change them, clear the cache content first or delete the row.</li>
     <li><strong>Status</strong>: indicates whether this L2 cache file can work normally; "Needs verification" means the ledger is already invalid and must be verified before L2 is enabled again.</li>
-    <li><strong>Index memory budget</strong>: before startup the program estimates resident memory as "slots × 58 B + ghost × 40 B"; above 10% of physical RAM it refuses to start and suggests a larger block size or a lower L2 limit. This prevents extreme configurations from allocating tens of GB of arrays at startup.</li>
     <li><strong>New</strong>: appends an empty row; choose a disk, an L2 volume and a limit.</li>
     <li><strong>Delete</strong>: removes this row <strong>and deletes its cache file</strong>, freeing disk space.</li>
     <li><strong>Clear cache content</strong>: keeps the configuration, deletes only the cached content, and resets "Used" to 0; it is rebuilt on the next acceleration.</li>
-    <li><strong>Selecting a row</strong> shows its full details at the bottom (disk, volume, limit, used, block size, index memory, enabled, status); if a column is too narrow, read or copy it there.</li>
     <li>Click <strong>"OK"</strong> to save; "Cancel" or closing the window directly discards the changes.</li>
 </ul>
 <p class="tip">&nbsp;The L2 file does not fill the whole limit up front: it grows with actual writes, uses only as much as it needs, and the unused space remains available to you.</p>
@@ -1145,7 +1146,6 @@
 </ul>
 
 <div class="note">Once online, the disk <strong>leaves this program's control</strong> and may be written by other programs. If you have L2 enabled, <strong>the next start of acceleration will force an L2 verification</strong> (may take a minute or two). The program gives you this reminder.</div>
-<div class="note"><strong>Runtime dual-write guard:</strong> while accelerating, if Windows brings the source disk back online, or another disk with the same model/serial is online, the program immediately <strong>freezes all new writes</strong> and shows a dialog/red warning. Reads can continue, but stop acceleration as soon as possible. A normal iSCSI clone does not trigger a false alarm.</div>
 
 <h2 id="occupy-en">Disk Usage (Handle Check)</h2>
 
@@ -1160,6 +1160,37 @@
 <div class="note">"No usage found" is not an absolute guarantee: a mounted file system or a system service may still be using the disk. The credit at the bottom of the picker's info area notes that this feature is based on the <strong>Handle2</strong> open-source project (MIT License).</div>
 
 <p>"Start Acceleration" and "Verify L2" also invoke this check automatically before taking a disk offline: the top of the result window marks the disk in red and lets you continue or abort.</p>
+
+<h2 id="remote-en">Remote Acceleration (Experimental)</h2>
+
+<div class="warn">
+    <p> <strong>⚠ Experimental feature</strong>: under development, not yet fully validated. Availability is not guaranteed (pairing may fail, the link may drop, it may become unresponsive for a long time); data safety is not guaranteed (the channel is <strong>unencrypted</strong>; when you agree to lend a disk, this machine takes the whole physical disk offline and hands it over — whatever the peer writes, and defects in the program itself, may corrupt the data on it). <strong>Do not use it;</strong> if you click it by accident, click "Cancel". </p>
+    <p>If you really want this feature, you can submit an issue, or just contribute some code to us with AI.&nbsp;</p>
+</div>
+
+<p>Remote acceleration is for borrowing a physical disk from <strong>another machine</strong> over the network to accelerate locally (or, conversely, lending this machine's disk to a peer).</p>
+
+<h3>Server side (the one lending the disk)</h3>
+<ol>
+    <li>Open the "<strong>Remote</strong>" menu and choose "<strong>Open remote service (listen here, wait for the peer)</strong>".</li>
+    <li>Enter the listen port (default <code>10808</code>) and click "<strong>Open remote service</strong>".</li>
+    <li>When a client asks to use a disk, this machine prompts you to confirm "trust and take offline".</li>
+</ol>
+
+<h3>Client side (the one using the disk)</h3>
+<ol>
+    <li>Choose "<strong>Pair with remote service (connect to the peer)</strong>".</li>
+    <li>Enter the peer address as <code>host:port</code> (e.g. <code>192.168.1.5:10808</code>) and click "<strong>Pair</strong>".</li>
+    <li>Once paired, "Start Acceleration" lists the <strong>peer's disks</strong>; pick one. From there it works like local acceleration.</li>
+</ol>
+
+<h3>Disconnecting and caveats</h3>
+<ul>
+    <li>Click "<strong>Disconnect</strong>" to end pairing.</li>
+    <li>While still paired, closing the remote service is refused — disconnect first.</li>
+    <li>Remote mode <strong>does not support block-by-block L2 verification</strong>; on a mismatch the only option is clear-and-rebuild.</li>
+    <li>Anyone who can reach this machine can <em>list</em> disks, but actually using one still requires your per-request confirmation.</li>
+</ul>
 
 <h2 id="tray-en">Tray &amp; Exit</h2>
 <ul>
@@ -1189,8 +1220,8 @@
 <p>If unsure: in the "mismatch" dialog choose No to abort startup, then run "Verify L2" from the menu to compare block by block and repair before starting — that is the safest step.</p>
 
 <h3 id="l2-bypass-en">When the SMART counter is unavailable: allow risky start (hidden option)</h3>
-<p>If a disk (internal / bridge / removable / hot-pluggable) asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
-<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted strong warning (deep-red dialog) gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “corrupt / old format / last shutdown was not clean”</strong>. Every “Start anyway” writes the disk identity, time and reason to <code>state.json</code> and the diagnostic log as an audit record. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
+<p>If a removable / hot-pluggable disk asks “cannot confirm whether the L2 cache is still valid” on every start, and you are sure it is never written on another computer or in another OS, set <code>"AllowRiskBypass"</code> to <code>true</code> in <code>%ProgramData%\FlyDisk\config.json</code> and restart FlyDisk.</p>
+<p>The first time it takes effect, the program shows a risk confirmation. After you confirm, the untrusted dialog gains a “Start anyway” choice. It covers only “online at startup / counter changed / counter unreadable / no baseline” and <strong>does not cover “last shutdown was not clean”</strong>. Setting the switch back to <code>false</code> (or choosing “Revert to off” in the confirmation) removes the choice.</p>
 <div class="warn"><strong>⚠ Note:</strong> “Start anyway” means you accept the risk that the disk may have been written elsewhere without the program being able to see it; if the cache is stale, the program may return stale data. Do not use it when in doubt — verify or clear instead.</div>
 
 <h3>At startup it says the L2 size will grow / shrink, or is limited by free space on the cache disk?</h3>
@@ -1207,11 +1238,6 @@
 
 <h3>Startup fails, saying the disk is busy / cannot be opened exclusively?</h3>
 <p>The disk is in use. Make sure no other program (backup software, antivirus, another FlyDisk instance) is using it, then retry.</p>
-
-<h3>Stop Acceleration fails, saying the disk may still be in use (0xEFFF0040)?</h3>
-<p>This is Windows protecting the filesystem: while any program still has files open on the disk, Windows refuses to remove the iSCSI device from the device stack. The dialog lists the processes found (name + PID); the full list is in the "停止占用诊断" lines of <code>debug-security.log</code>.</p>
-<p>Close those programs and click "Stop Acceleration" again. Common holders: games / launchers, Explorer windows, antivirus / indexing services, <strong>cloud-sync clients (e.g. Quark Cloud Drive opens the volume directly)</strong>, <strong>Task Manager (its Performance tab holds the physical disk)</strong>, and disk diagnostic tools. They may hold a bare volume / bare disk handle rather than an open file, so the scan may show <code>\\.\PhysicalDriveN</code> or a volume device name.</p>
-<p>If they cannot be closed, choose "Force Stop": it disconnects immediately and the programs using the disk may report errors, but the cache ledger is still committed cleanly.</p>
 
 <h3>It says automatic iSCSI login failed (or you turned auto-login off)?</h3>
 <p>First turn off "Log in to iSCSI automatically" in Settings and start acceleration again. Once startup succeeds, go to "Start menu → Windows Administrative Tools → iSCSI Initiator" and connect to the target manually (the error message includes the target IQN and endpoint). For first-time use of the iSCSI Initiator, the steps are:</p>

@@ -267,9 +267,10 @@ namespace ISCSI.Server
         {
             ISCSISession session = connection.Session;
             string value = loginParameters.ValueOf("MaxRecvDataSegmentLength");
-            if (value != null)
+            if (value != null && int.TryParse(value, out int maxRecv))
             {
-                connection.InitiatorMaxRecvDataSegmentLength = Convert.ToInt32(value);
+                // FlyDisk 安全加固：夹取到协议合理区间，防 0（响应拆包死循环）或超大值（内存膨胀）。
+                connection.InitiatorMaxRecvDataSegmentLength = Math.Clamp(maxRecv, 512, 262144);
             }
 
             value = loginParameters.ValueOf("MaxConnections");

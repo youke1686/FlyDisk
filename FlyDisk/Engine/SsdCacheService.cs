@@ -69,19 +69,21 @@ namespace FlyDisk.Engine
     ///    ② 把盘接到另一台电脑或另一个操作系统上改写：本机 Windows 里那条"脱机属性"记录根本不会变。
     ///    这两类只能靠用户自觉规避（与 PrimoCache"离线修改"的免责口径一致）。
     ///
-    ///    **可移动设备 / 热插拔盘 / 内建盘的判据完全一致**：只按基础判据（盘原本脱机 + 账本属于本盘 + 干净）
-    ///    放行，其余一律由 UI 的启动前预检给出「清空重建 / 中止」（不再读 SMART 写入计数，也没有风险绕过入口）。
+    ///    **可移动设备 / 热插拔盘怎么处理，全在 UI 的启动前预检里**（2026-10-27）：
+    ///    可移动设备（USB / 1394 / SD / MMC）**每次启动都必须校验**；热插拔盘在"盘原本联机"时
+    ///    额外给「无视风险启动」（用户选它才把 <see cref="BlockSourceInfo.AllowOnlineLedger"/> 置真）；
+    ///    "上次没正常关服（身份戳不符）"对所有类型都**不给绕过**。本层只认这个授权标记，不按类型自行放行。
     ///
     /// 7. ★ **容器不是预分配的**（2026-10-11 起）：它在磁盘上只占"真正用到的部分"——启动时最多一个头部块，
     ///    随写入**按 Slab（64 MB = 16384 槽）整块增长**；扩展时用 `SetFileValidData` 免掉文件系统的零填充
     ///    （该卷不支持 VDL 语义 / 特权不可用 ⇒ 本会话门闩回退纯 `SetLength`；扩展失败只关"扩容"、**不停用 L2**）。
-    ///    容量变化（上次容器槽数 ≠ 本次配置）不保留，按账本不自洽处理（由 UI 预检给出清空 / 中止）。
-    ///    容器长度不再等于整容量，因此**只保证"覆盖已用到的槽"**。
+    ///    容量变化（上次容器槽数 ≠ 本次配置）**缩放保留**、由 UI 在启动前确认。容器长度不再等于整容量，
+    ///    因此**只保证"覆盖已用到的槽"**。详见 `docs/L2容器按需增长与容量缩放_设计.md`。
     ///
     /// 8. ★ **账本只有"装载"与"报错"两种结局，绝不静默重建**（2026-10-11 起，约定见 AGENTS.md §2.3）：
-    ///    凡是"要不要清掉"的判定与询问**全部在 UI 的启动前预检里**（`Form1.PrepareL2BeforeStart`）
-    ///    ——引擎只做加速。所以本层：**确实没有账本**（容器与索引都不存在）时新建空缓存；
-    ///    **其余任何不自洽**（文件不成对 / 不属于本盘 / 盘原本联机 / 槽数不符 / 身份戳不符）
+    ///    凡是"要不要清掉 / 要不要校验 / 要不要缩放"的判定与询问**全部在 UI 的启动前预检里**
+    ///    （`Form1.PrepareL2BeforeStart`）——引擎只做加速。所以本层：**确实没有账本**（容器与索引都不存在）
+    ///    时新建空缓存；**其余任何不自洽**（文件不成对 / 不属于本盘 / 盘原本联机 / 身份戳不符）
     ///    一律抛 <see cref="L2LedgerUnusableException"/> 终止启动，让用户看见、由预检去问怎么办。
     /// </summary>
     public sealed class SsdCacheService : IDisposable
@@ -117,16 +119,10 @@ namespace FlyDisk.Engine
         // 槽数上限只为避免 int 溢出与"根本分配不出来"的数组（1<<30 槽），**不是容量策略**；
         // 「较大 ⇒ 启动警告 / 过大 ⇒ 拒绝启动」这两档阈值另行设计（见 TODO「L2 容量上限改为槽位数上限」）。
         private const int MAX_SLOT_COUNT = 1 << 30;
-        /// <summary>ghost 条目数硬上限（与 slot 上限同量级，防止 4× ghost 把 int 溢出）。</summary>
-        private const int MAX_GHOST_COUNT = 1 << 30;
         // 为**缓存盘**保留的最小空闲空间（1 GiB）。SSD 快满时读写速度**可能明显变慢**，留一段空闲是保证
         // 加速运行流畅的必要条件，也顺带避免卷被缓存容器填满。UI 在"夹取警告"里会说明这一点。
         private const long MIN_KEEP_FREE_BYTES = 1L * 1024 * 1024 * 1024;
         private const int RING_SLACK = 4;                  // 环形缓冲余量，避免在边界上反复淘汰
-
-        // 顺序流判定阈值：连续 N 块未命中才认为"这是扫描/顺序流"，开始按 1/N 采样准入。
-        // 64 块 = 256 KiB @4K（评审报告 B2 的建议值）；小于它的连续读仍按普通随机路径处理。
-        private const int StreamDetectBlocks = 64;
 
         /// <summary>为缓存盘保留的最小空闲空间（字节）——UI 在"夹取警告"里要说明这个数</summary>
         public static long KeepFreeBytes => MIN_KEEP_FREE_BYTES;
@@ -136,27 +132,6 @@ namespace FlyDisk.Engine
         /// 与 <see cref="BlockGeometry.L2MetadataBytesPerBlock"/> 同源（后者供 UI 的 5% 自动规则使用）。
         /// </summary>
         public const int MetadataBytesPerBlock = BlockGeometry.L2MetadataBytesPerBlock;
-
-        /// <summary>
-        /// ghost 每条的额外常驻内存估算（字节）：HashSet 节点 + 环里的 8 B 块号。
-        /// 58 B/块只覆盖槽数组与主索引，**不含 ghost**；W4 的启动内存守卫必须把它算进去。
-        /// </summary>
-        public const int GhostOverheadBytesPerEntry = 40;
-
-        /// <summary>L2 索引常驻内存预算：物理内存的 10%。超过即拒绝启动，避免构造 ~25 GB 数组。</summary>
-        public const double MemoryBudgetFraction = 0.10;
-
-        /// <summary>估算 L2 常驻元数据内存（字节）；<paramref name="slotCount"/> / <paramref name="ghostCount"/> 都用 long 防溢出。</summary>
-        public static long EstimateMemoryBytes(long slotCount, long ghostCount)
-            => Math.Max(0, slotCount) * MetadataBytesPerBlock +
-               Math.Max(0, ghostCount) * GhostOverheadBytesPerEntry;
-
-        /// <summary>按 ghost 倍率估算；ghost 条目数上限同样先夹到 int 安全范围。</summary>
-        public static long EstimateMemoryBytesFor(long slotCount, double ghostFraction)
-        {
-            long ghost = (long)Math.Ceiling(Math.Max(0, slotCount) * Math.Max(0, ghostFraction));
-            return EstimateMemoryBytes(slotCount, Math.Min(ghost, MAX_GHOST_COUNT));
-        }
 
         private const string ContainerFileName = "cache.dat";
         private const string IndexFileName = "index.bin";
@@ -187,16 +162,11 @@ namespace FlyDisk.Engine
         private readonly int _fillingReserve;      // 激进期门槛：可用槽位 ≥ 它 ⇒ 回源块一律写 M
         private readonly double _conservativeOccupancy;  // 生效的保守线（占用率，已夹取）——供检查器画水位线
 
-        // ===== 顺序流检测 / 采样准入（两种模式都开；目标端串行执行，故状态无需加锁）=====
-        private readonly bool _streamBypass;
-        private readonly int _streamSampleEvery;
-        private long _streamLastBlock = -1;
-        private int _streamRunLength;
-
         private FileStream? _container;
         private FileStream? _lockFile;             // 单实例锁（两个实例同时写容器会把索引写坏）
         private long _containerId;                 // 容器身份戳（写在容器头部，也写进索引）
         private long _containerBytes;              // 容器**当前长度**（按需增长后不再等于"整容量"）
+        private L2SourceState _loadedSourceState;  // 上次干净停止时写下的源盘写入基线（装载时读出）
         private volatile bool _sfvdUnavailable;    // 门闩：该卷不支持 VDL 语义 / 特权不可用 ⇒ 本会话扩展不再免零填充
         private volatile bool _growthBlocked;      // 门闩：容器扩展失败（卷满）⇒ 本会话只停"扩容"，L2 继续服务已覆盖范围
 
@@ -249,8 +219,7 @@ namespace FlyDisk.Engine
 
         #region 构造与统计
 
-        /// <param name="config">配置（用 SsdCachePath / SsdCacheMaxBytes）</param>
-        /// <param name="policy">本次会话的模式策略（L2 保守线 / ghost 倍率 / 顺序流采样）</param>
+        /// <param name="config">配置（用 SsdCachePath / SsdCacheMaxBytes / ghost 倍率）</param>
         /// <param name="source">
         /// 块源的"身份与形状"（<see cref="BlockSourceInfo"/>）：本层从它取**设备身份**，
         /// 并用 <c>WasOnline</c> 判定账本可信度。**它不感知块源在本地还是远端**——
@@ -263,7 +232,7 @@ namespace FlyDisk.Engine
         /// <exception cref="L2LedgerUnusableException">
         /// 账本存在但不可用：不完整 / 不属于本盘 / 盘原本联机 / 上次未正常关服
         /// </exception>
-        public SsdCacheService(DiskConfig config, BlockSourceInfo source, BlockGeometry geometry, CachePolicy policy)
+        public SsdCacheService(DiskConfig config, BlockSourceInfo source, BlockGeometry geometry)
         {
             _dir = Path.GetFullPath(config.SsdCachePath).TrimEnd('\\');
             _deviceIdentity = ComputeDeviceIdentity(source.Model, source.SerialNumber, source.SizeBytes, source.BytesPerSector);
@@ -282,47 +251,25 @@ namespace FlyDisk.Engine
             {
                 _slotCount = ComputeSlotCount(_dir, config.SsdCacheMaxBytes, geometry);
 
-                double ghostFraction = Clamp(policy.SsdGhostFraction, 0.0, 4.0);
-                if (Math.Abs(policy.SsdGhostFraction - ghostFraction) > 1e-9)
+                double ghostFraction = Clamp(config.SsdCacheGhostFraction, 0.0, 4.0);
+                if (Math.Abs(config.SsdCacheGhostFraction - ghostFraction) > 1e-9)
                 {
                     LogService.DebugFile(
-                        $"SSD 二级缓存：ghost 倍率越界已夹取 {policy.SsdGhostFraction} → {ghostFraction}");
+                        $"SSD 二级缓存：ghost 倍率越界已夹取 {config.SsdCacheGhostFraction} → {ghostFraction}");
                 }
                 _mLimit = Math.Max(1, _slotCount);          // S 删掉后整条环都归 M
-                // ghost 条目数先按 long 算再夹到 int 安全范围：1<<30 槽 × 4 倍会溢出 int。
-                long ghostCount = (long)Math.Ceiling((double)_mLimit * ghostFraction);
-                _ghostLimit = (int)Math.Clamp(ghostCount, 0, MAX_GHOST_COUNT);
-
-                // W4：在分配任何大数组之前按“槽数组 + 主索引 + ghost”估常驻内存。
-                // 超过物理内存的 10% 直接拒绝启动——极端配置（例如 1<<30 槽）会在这里被挡住，
-                // 而不是等到 new long[_slotCount] 时 OOM / 长时间 GC。
-                long estimatedMemory = EstimateMemoryBytes(_slotCount, _ghostLimit);
-                if (SystemMemory.TryRead(out MemoryStatus mem))
-                {
-                    long budget = (long)(mem.TotalPhysicalBytes * MemoryBudgetFraction);
-                    if (budget > 0 && estimatedMemory > budget)
-                    {
-                        throw new L2MemoryBudgetException(Locale.T("engine.l2.memoryBudget",
-                            ServiceConstants.FormatBytes(estimatedMemory),
-                            ServiceConstants.FormatBytes(budget),
-                            _slotCount));
-                    }
-                }
+                _ghostLimit = (int)(_mLimit * ghostFraction);
 
                 // 保守线（占用率）→ 保留量：占用 80% 与可用 20% 是同一个约束的两种说法。
                 // 夹到 [0.50, 0.99]：低于 50% 会让 L2 几乎一直保守（学不动），等于 1.0 则退化成"永不保守"。
-                double occupancy = Clamp(policy.SsdConservativeThreshold, 0.50, 0.99);
-                if (Math.Abs(policy.SsdConservativeThreshold - occupancy) > 1e-9)
+                double occupancy = Clamp(config.SsdConservativeThreshold, 0.50, 0.99);
+                if (Math.Abs(config.SsdConservativeThreshold - occupancy) > 1e-9)
                 {
                     LogService.DebugFile(
-                        $"SSD 二级缓存：保守线越界已夹取 {policy.SsdConservativeThreshold} → {occupancy}");
+                        $"SSD 二级缓存：保守线越界已夹取 {config.SsdConservativeThreshold} → {occupancy}");
                 }
                 _conservativeOccupancy = occupancy;
                 _fillingReserve = Math.Max(1, (int)(_slotCount * (1.0 - occupancy)));
-
-                // 顺序流采样：两种模式都开；安全 1/8、极速 1/16。0 / 负数按 1 处理（等于不采样）。
-                _streamBypass = policy.StreamBypass;
-                _streamSampleEvery = Math.Max(1, policy.StreamSampleEvery);
 
                 _slotBlockIndex = new long[_slotCount];
                 _slotFlags = new byte[_slotCount];
@@ -370,19 +317,19 @@ namespace FlyDisk.Engine
                     // 账本可信判据（见类注释第 6 条）：只有当"打开这块盘时它原本就是脱机"时，
                     // 才可能有人打包票说"上次运行之后没人写过它"。盘若是联机的（用户手动联机过、
                     // 或它去过别的机器），一律不采信——绝不能把陈旧块当数据返回。
-                    if (source.WasOnline)
+                    //
+                    // **唯一的例外是用户明确授权**：可热插拔的盘（典型是开了热插拔的 SATA 口）在预检里
+                    // 会多给一个「无视风险启动」，选了才把 AllowOnlineLedger 置真。引擎自己不做任何
+                    // "按设备类型放行"的判断——那是 UI 的事（见 AGENTS.md §2.3 的职责边界）。
+                    if (source.WasOnline && !source.AllowOnlineLedger)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedOnline"));
-
-                    // 容量与配置必须一致：不再保留"按新容量缩放"，槽数不符按账本不自洽处理。
-                    if (storedSlots != _slotCount)
-                        throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
 
                     // 身份戳必须对得上：每次开机都换戳 ⇒ 对不上就是"上次没正常关服"
                     if (!TryLoadIndex(previousId))
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
 
-                    // 装载成功后把容器截到"覆盖最大已登记槽"的 Slab 边界（回收已淘汰高槽位占用的物理空间）；
-                    // 扩容不预扩——交给按需增长。
+                    // **容量缩放**：缩容时把文件截到"覆盖最大已登记槽"的 Slab 边界（回收物理空间）；
+                    // 扩容**不预扩**——交给按需增长（见设计文档 §4 D6）。缩容按"位置截断"，与热度无关。
                     TruncateToUsedSlabs();
                     loaded = true;
                 }
@@ -397,8 +344,8 @@ namespace FlyDisk.Engine
                 LogService.DebugFile(
                     $"SSD 二级缓存 {(loaded ? "已载入" : "已新建")}：{_slotCount} 槽位（{(long)_slotCount * _blockSize / 1024 / 1024} MB / " +
                     $"{(long)_slotCount / _slotsPerSlab} Slab / 块 {_blockSize} B）" +
+                    (loaded && storedSlots != _slotCount ? $"，由上次 {storedSlots} 槽缩放而来" : "") +
                     $" / M={_mLimit} G={_ghostLimit}（保守门槛 {_fillingReserve} 空闲槽 / 保守线 {_conservativeOccupancy:P0}）/ 占用 {UsedSlots} 槽、空洞 {HoleSlots}" +
-                    $" / 模式 {policy.Mode} / 顺序流 {(_streamBypass ? $"1/{_streamSampleEvery}" : "关")}" +
                     $" / 容器 {_containerBytes / 1024 / 1024} MB / 用时 {_loadMs} ms / 身份戳 0x{_containerId:X16}" +
                     (loaded ? "（异常终止会使整层缓存作废）" : "（本次新建空缓存）"));
             }
@@ -543,7 +490,7 @@ namespace FlyDisk.Engine
         /// <summary>
         /// 按配置算出的**标称**槽数（只做 MIN/MAX 与整 Slab 规整，**不做可用空间夹取**）。
         /// 与 <see cref="ComputeSlotCountFor"/>（夹取后的实际值）配合，供 UI 判断"本次是否发生了夹取"。
-        /// 没有运行期几何（未解析）时返回 0。
+        /// 没有运行期几何（远程 / 未解析）时返回 0。
         /// </summary>
         public static int ConfiguredSlotCountFor(DiskConfig config)
         {
@@ -721,6 +668,16 @@ namespace FlyDisk.Engine
             return true;
         }
 
+        /// <summary>只读取出账本里的源盘写入基线；账本不是 Clean 时返回 false。</summary>
+        public static bool TryReadSourceState(DiskConfig config, out L2SourceState state)
+        {
+            state = L2SourceState.Unknown;
+            if (!TryReadLedgerStatus(config, out L2LedgerProbe probe)) return false;
+            if (probe.Status != L2LedgerStatus.Clean) return false;
+            state = probe.Source;
+            return true;
+        }
+
         /// <summary>
         /// **把这份 L2 账本标记为失效**（状态改成 Stale）：下次启用 L2 时预检会判"账本已失效"，
         /// 要求**校验 / 清空 / 中止**（而不是静默清空重来，也不是把它当正常账本直接采信）。
@@ -895,6 +852,13 @@ namespace FlyDisk.Engine
                 }
             }
 
+            // 配置里登记的目录：固定卷扫描通常已经覆盖；这里兜底"卷暂时枚举不到 / 手工改过配置"
+            foreach (L2DiskConfig entry in config.L2Disks)
+            {
+                if (entry.OwnerHash == 0 || string.IsNullOrWhiteSpace(entry.CacheVolume)) continue;
+                TryAdd(GetDiskCacheDirectory(entry.CacheVolume, entry.OwnerHash));
+            }
+
             return list;
         }
 
@@ -929,6 +893,12 @@ namespace FlyDisk.Engine
                 _ => null
             };
 
+            // 是否是配置里登记的目录：按容器头归属散列匹配
+            L2DiskConfig? configuredEntry = recognized
+                ? config.L2Disks.Find(e => e.OwnerHash != 0 && e.OwnerHash == probe.OwnerIdentity)
+                : null;
+            bool isConfigured = configuredEntry != null && !string.IsNullOrWhiteSpace(configuredEntry.CacheVolume);
+
             return new L2CacheInfo
             {
                 Directory = full,
@@ -948,9 +918,9 @@ namespace FlyDisk.Engine
                 StoredBlockBytes = probe.StoredBlockBytes,
                 OwnerIdentity = probe.OwnerIdentity,
                 LastShutdownClean = lastClean,
-                IsConfigured = false,
-                ConfiguredDiskIdentity = string.Empty,
-                ConfiguredMaxBytes = 0,
+                IsConfigured = isConfigured,
+                ConfiguredDiskIdentity = configuredEntry?.DiskIdentity ?? string.Empty,
+                ConfiguredMaxBytes = configuredEntry?.MaxBytes ?? 0,
             };
         }
 
@@ -977,26 +947,8 @@ namespace FlyDisk.Engine
 
         public long TotalSlots => _slotCount;
 
-        /// <summary>
-        /// 收集 L2 中访问频次 ≥ <paramref name="minFreq"/> 的块号，按块号升序返回（预热用）。
-        /// **只能在 target 开始接受命令之前调用**：它直接读槽数组，而 SsdCacheService 本身不是线程安全的。
-        /// </summary>
-        public long[] CollectPreheatCandidates(int minFreq = 2)
-        {
-            if (_slotBlockIndex == null || _slotBlockIndex.Length == 0) return Array.Empty<long>();
-            int need = Math.Clamp(minFreq, 0, MAX_FREQ);
-            var blocks = new List<long>();
-            for (int slot = 0; slot < _slotCount; slot++)
-            {
-                long block = _slotBlockIndex[slot];
-                if (block < 0) continue;
-                if ((_slotFlags[slot] & FREQ_MASK) < need) continue;
-                blocks.Add(block);
-            }
-            blocks.Sort();
-            return blocks.ToArray();
-        }
-
+        /// <summary>装载时读到的源盘写入基线（UI 已据此判过；引擎只用它继承"活性已证明"标记）</summary>
+        public L2SourceState LoadedSourceState => _loadedSourceState;
         public long UsedSlots => Interlocked.Read(ref _usedSlots);
         public long FreeSlots => _freeCount;
         public long HoleSlots => Interlocked.Read(ref _holeSlots);
@@ -1038,7 +990,7 @@ namespace FlyDisk.Engine
         /// 读一个块到 <paramref name="buffer"/> 的 <paramref name="offset"/> 处（4KB）。
         /// 命中时给该块计数 +1（M 的"第二次机会"计数：只加计数、不搬运队列元素）。
         /// </summary>
-        public bool TryRead(long blockIndex, byte[] buffer, int offset, bool touch = true)
+        public bool TryRead(long blockIndex, byte[] buffer, int offset)
         {
             if (!TryFindInL2(blockIndex, out int slot))
             {
@@ -1056,11 +1008,8 @@ namespace FlyDisk.Engine
                 Interlocked.Increment(ref _missBlocks);
                 return false;   // L2 是旁路：读取失败让调用方回源
             }
-            if (touch)
-            {
-                NoteAccessSlot(slot);
-                Interlocked.Increment(ref _hitBlocks);
-            }
+            NoteAccessSlot(slot);
+            Interlocked.Increment(ref _hitBlocks);
             return true;
         }
 
@@ -1100,19 +1049,13 @@ namespace FlyDisk.Engine
         ///
         /// **准入规则**：可用槽位还在保留量之上（**激进期**）⇒ 回源块来者不拒，先把闲着的容量用起来；
         /// 可用槽位不足之后（**保守期**）⇒ 只收 ghost 命中的块（= 有第二次访问证据的块）。
-        /// 分界值见 <see cref="CachePolicy.SsdConservativeThreshold"/>（占用率形态，与这里的可用槽位是补数关系）。
+        /// 分界值见 <see cref="DiskConfig.SsdConservativeThreshold"/>（占用率形态，与这里的可用槽位是补数关系）。
         /// 前者让第 1 轮跑完时 M 就是满的（第 2 轮启动即有命中），后者让写放大收敛到"被重复访问的块量"。
         /// </summary>
         public void Insert(long blockIndex, byte[] buffer, int offset)
         {
             if (_frozen || !IsEnabled) return;
-
-            bool inL2 = TryFindInL2(blockIndex, out int slot);
-
-            // 顺序流采样：只挡**新块准入**；已在 L2 的块仍要刷新数据（源盘上的新值必须覆盖旧副本）。
-            if (!IsStreamAdmit(blockIndex) && !inL2) return;
-
-            if (inL2)
+            if (TryFindInL2(blockIndex, out int slot))
             {
                 // 已在 M：刷新数据（从盘上读到的才是最新的）并加计数，**不重复入队**（否则队列顺序会被打乱）
                 if (!WriteSlotFrom(slot, buffer, offset))
@@ -1137,29 +1080,6 @@ namespace FlyDisk.Engine
             if (!seen && _freeCount < _fillingReserve) return;
 
             AdmitToM(blockIndex, buffer, offset, resurrect: seen);
-        }
-
-        /// <summary>
-        /// 顺序流检测：连续块号达到 <see cref="StreamDetectBlocks"/> 后，只允许每
-        /// <see cref="_streamSampleEvery"/> 块中的第 1 块进入 L2。
-        ///
-        /// 返回值 = "这一块允许准入"；<c>false</c> 时调用方直接放弃这个**新块**（不写 M、不记 ghost），
-        /// 已在 L2 的块不受影响（仍刷新数据）。状态属于 target 工作线程，命令串行执行，故无需加锁。
-        /// </summary>
-        private bool IsStreamAdmit(long blockIndex)
-        {
-            if (blockIndex == _streamLastBlock + 1)
-            {
-                if (_streamRunLength < int.MaxValue) _streamRunLength++;
-            }
-            else
-            {
-                _streamRunLength = 1;
-            }
-            _streamLastBlock = blockIndex;
-
-            if (!_streamBypass || _streamRunLength < StreamDetectBlocks) return true;
-            return (_streamRunLength % _streamSampleEvery) == 0;
         }
 
         /// <summary>
@@ -1620,8 +1540,8 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 读容器头部并校验"是不是我们的容器"。槽数经 <paramref name="storedSlotCount"/> 返回，
-        /// 由调用方与本次配置严格比对（一致才允许装载，不做缩放保留）。
+        /// 读容器头部并校验"是不是我们的容器"。**不再校验槽数**——允许与本次配置不同（容量缩放，见设计文档 §4 D6），
+        /// 容器里记的旧槽数经 <paramref name="storedSlotCount"/> 返回，仅供日志。
         /// </summary>
         private bool TryReadContainerHeader(out long containerId, out int storedSlotCount)
         {
@@ -1637,7 +1557,7 @@ namespace FlyDisk.Engine
             if (header.BlockSize != _blockSize) return false;
             if (header.DeviceIdentity != _deviceIdentity) return false;   // 换了另一块盘 ⇒ 容器作废
 
-            storedSlotCount = header.SlotCount;
+            storedSlotCount = header.SlotCount;   // 允许与本次配置不同（缩放）
             containerId = header.ContainerId;
             return true;
         }
@@ -1684,14 +1604,14 @@ namespace FlyDisk.Engine
         /// （此刻可能还有命令在写它，而 `FileStream` 不是线程安全的），并且把身份戳写成与容器不符，
         /// 下次启动必然要求校验。见 docs/停机改造与占用查询_施工计划.md §5。
         /// </summary>
-        public void CommitLedger(LedgerCommit kind)
+        public void CommitLedger(LedgerCommit kind, L2SourceState? sourceState = null)
         {
             if (kind == LedgerCommit.None) return;
             if (_container == null || !_persistLedger) return;
 
             try
             {
-                WriteSnapshot(kind);
+                WriteSnapshot(kind, sourceState ?? L2SourceState.Unknown);
             }
             catch (Exception ex)
             {
@@ -1700,7 +1620,7 @@ namespace FlyDisk.Engine
             }
         }
 
-        private void WriteSnapshot(LedgerCommit kind)
+        private void WriteSnapshot(LedgerCommit kind, L2SourceState sourceState)
         {
             long t0 = Environment.TickCount64;
             bool dirty = kind == LedgerCommit.Dirty;
@@ -1735,8 +1655,8 @@ namespace FlyDisk.Engine
                     Generation = generation,
                     ContainerId = _containerId,
                     DeviceIdentity = _deviceIdentity,
-                    // 减法版不再记录/比对源盘 SMART 写入基线，头部保留字段并固定置空
-                    Source = L2SourceState.Unknown
+                    // 脏账本不写基线：下次启动必须校验 / 清空
+                    Source = dirty ? L2SourceState.Unknown : sourceState
                 };
                 fs.Write(header.ToBytes(), 0, INDEX_HEADER_SIZE);
 
@@ -1791,7 +1711,7 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 加载索引。**任何不自洽一律返回 false**——缓存可以丢，但绝不能
+        /// 加载索引。**任何不自洽一律返回 false**（调用方会重建空缓存）——缓存可以丢，但绝不能
         /// 拿着半截索引去服务读请求。
         /// </summary>
         private bool TryLoadIndex(long containerId)
@@ -1808,7 +1728,7 @@ namespace FlyDisk.Engine
                 fs.ReadExactly(header, 0, INDEX_HEADER_SIZE);
 
                 if (!L2IndexHeader.TryRead(header, out L2IndexHeader h)) return false;
-                if (h.BlockSize != _blockSize || h.SlotCount != _slotCount) return false;
+                if (h.BlockSize != _blockSize || h.SlotCount <= 0) return false;
                 if (h.ContainerId != containerId) return false;   // 容器被重建过（例如只删了 cache.dat）
                 if (h.State != L2LedgerState.Clean) return false; // 脏 / 失效账本一律交给预检
                 if (h.DeviceIdentity != _deviceIdentity) return false;
@@ -1817,26 +1737,34 @@ namespace FlyDisk.Engine
                 int ghostCount = h.GhostCount;
                 long generation = h.Generation;
 
-                // **计数用头部值做 sanity 上界**（头部有 hash 校验、可信）：
-                // 防止损坏文件里一个巨大的计数变成长时间循环 / _ghostSet 膨胀。
-                if (mCount < 0 || mCount > _slotCount) return false;
-                if (ghostCount < 0 || ghostCount > _ghostLimit) return false;
+                // **计数用头部值做 sanity 上界**（头部有 hash 校验、可信）：容量缩放后不能再拿当前数组长度当界，
+                // 否则损坏文件里一个巨大的计数会变成长时间循环 / _ghostSet 膨胀（见设计文档 §5 D6）。
+                if (mCount < 0 || mCount > h.SlotCount) return false;
+                if (ghostCount < 0 || ghostCount > (long)h.SlotCount * 4) return false;
+
+                _loadedSourceState = h.Source;
 
                 // 每个槽（下标）只能出现一次，且必须与环上的块号对得上。
                 // 最危险的形态是"块索引指向的槽不在环上"——那个槽会被当成空闲复用，旧条目就会读到别人的数据。
                 bool[] ringed = new bool[_slotCount];
                 int registered = 0;
+                int dropped = 0;   // 超出本次容量的旧槽条目（缩容时丢弃）
 
                 using (var body = new HashingStream(fs))
                 {
                     using (var br = new BinaryReader(body, Encoding.UTF8, leaveOpen: true))
                     {
-                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, ringed, ref registered))
+                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, ringed, ref registered, ref dropped))
                             return false;
 
+                        // ghost：超出新上限的部分丢弃，**保留较新的那批**（跳过最老的，与 FIFO 语义一致）；
+                        // 新上限为 0 时一条都不留（否则会写下 ghostCount>ghostLimit 的账本，下次装载被 sanity 拦掉）
+                        int ghostKeep = Math.Max(0, Math.Min(ghostCount, _ghostLimit));
+                        int ghostSkip = ghostCount - ghostKeep;
                         for (int i = 0; i < ghostCount; i++)
                         {
                             long blockIndex = br.ReadInt64();
+                            if (i < ghostSkip) continue;
                             _ghostRing[(_ghostHead + _ghostCount) % _ghostRing.Length] = blockIndex;
                             _ghostCount++;
                             _ghostSet.Add(blockIndex);
@@ -1849,10 +1777,31 @@ namespace FlyDisk.Engine
                     if (BitConverter.ToUInt64(trailer, 0) != bodyHash) return false;
                 }
 
-                // 交叉校验：① 登记数必须等于头部记的条目数；
+                // 交叉校验：① "登记 + 丢弃"必须等于头部记的条目数（缩容丢掉的也计入）；
                 //            ② 块索引的条目数必须等于登记数（两者都从同一批环条目重建，不等说明正文被改过）
-                if (registered != mCount) return false;
+                if (registered + dropped != mCount) return false;
                 if (_blocksByIndex.Count != registered) return false;
+
+                // 容器长度必须覆盖索引里登记的最大槽：容器被截断 / 拷贝不完整时若仍按 Clean 载入，
+                // 之后读命中或扩容会把未初始化区间当缓存数据返回。不满足即刻判不自洽（清空重建）。
+                int maxUsedSlot = -1;
+                for (int slot = _slotCount - 1; slot >= 0; slot--)
+                {
+                    if (_slotBlockIndex[slot] >= 0)
+                    {
+                        maxUsedSlot = slot;
+                        break;
+                    }
+                }
+                long neededContainerBytes = maxUsedSlot < 0
+                    ? _blockSize
+                    : _blockSize + ((long)maxUsedSlot / _slotsPerSlab + 1) * _slabBytes;
+                if (_containerBytes < neededContainerBytes)
+                {
+                    LogService.DebugFile(
+                        $"Ssd 索引载入失败：容器长度 {_containerBytes} 不足（需 {neededContainerBytes} 覆盖最大已登记槽 {maxUsedSlot}）");
+                    return false;
+                }
 
                 // 未出现在任何环上的槽 ⇒ 空闲。**降序压栈 ⇒ PopFree 升序出槽**（文件从头连续增长，见 §4 D3）
                 _freeCount = 0;
@@ -1861,6 +1810,12 @@ namespace FlyDisk.Engine
                     if (!ringed[slot]) _freeStack[_freeCount++] = slot;
                 }
                 Interlocked.Exchange(ref _usedSlots, registered);
+
+                if (dropped > 0)
+                {
+                    LogService.DebugFile(
+                        $"Ssd 索引载入：容量缩放丢弃 {dropped} 个超出新容量的槽条目（保留 {registered} 个）");
+                }
 
                 LogService.DebugFile($"Ssd 索引载入成功：代 {generation}、容器 id=0x{containerId:X16}");
                 _generation = generation;   // 代次跨运行延续（纯诊断，用于确认"第 N 次正常关服留下了账本"）
@@ -1875,7 +1830,7 @@ namespace FlyDisk.Engine
 
         /// <summary>读一个 FIFO 环：按 (槽号, 全局块号, 标志位) 逐条重建块索引；空洞（块号 &lt; 0）压缩掉</summary>
         private bool ReadRing(BinaryReader br, int[] ring, ref int head, ref int count, int entryCount,
-            bool[] ringed, ref int registered)
+            bool[] ringed, ref int registered, ref int dropped)
         {
             int read = 0;
             for (int i = 0; i < entryCount; i++)
@@ -1884,8 +1839,11 @@ namespace FlyDisk.Engine
                 long blockIndex = br.ReadInt64();
                 byte flags = br.ReadByte();
 
-                if (slot < 0 || slot >= _slotCount) return false;
+                if (slot < 0) return false;
                 if (blockIndex < 0) continue;               // 空洞：不入环，槽位保持空闲
+
+                // **容量缩放**：旧账本里超出本次容量的槽一律丢弃（其余原槽位不动，相对顺序不变）
+                if (slot >= _slotCount) { dropped++; continue; }
 
                 if (ringed[slot]) return false;             // 同一个槽不能同时出现在两个环上
                 ringed[slot] = true;
@@ -2133,15 +2091,6 @@ namespace FlyDisk.Engine
     public sealed class L2LedgerUnusableException : Exception
     {
         public L2LedgerUnusableException(string message) : base(message) { }
-    }
-
-    /// <summary>
-    /// L2 元数据常驻内存估算超过物理内存预算（W4）。构造大数组之前抛出，避免 OOM。
-    /// 与“账本不可用”区分：账本本身可能没问题，只是这次配置太大。
-    /// </summary>
-    public sealed class L2MemoryBudgetException : Exception
-    {
-        public L2MemoryBudgetException(string message) : base(message) { }
     }
 
     /// <summary>

@@ -102,35 +102,7 @@ namespace FlyDisk
             if (choices.Length < 2)
                 throw new ArgumentException("分支框至少需要两个选项（最后一项是\"什么都不做\"）。", nameof(choices));
 
-            return ChooseCore(owner, title, body, danger: false, choices);
-        }
-
-        /// <summary>
-        /// W8.2-1 T6 强警告对话框：深红/浅红危险配色，仍然不设默认按钮、最右固定“先终止/什么都不做”，
-        /// 关闭/Esc 同义。调用方必须按后果顺序传入选项，最后一项是保守/终止项。
-        /// </summary>
-        public static int ChooseDanger(IWin32Window? owner, string title, string body, params string[] choices)
-        {
-            if (choices.Length < 2)
-                throw new ArgumentException("强警告框至少需要两个选项（最后一项是\"什么都不做\"）。", nameof(choices));
-
-            return ChooseCore(owner, title, body, danger: true, choices);
-        }
-
-        /// <summary>
-        /// W8.2-10（B-2）：红字强确认（危险配色、不设默认按钮、取消为最右保守项）。
-        /// 返回 true = 用户明确选择继续。
-        /// </summary>
-        public static bool ConfirmDanger(IWin32Window? owner, string title, string body)
-        {
-            return ChooseCore(owner, title, body, danger: true,
-                Locale.T("dialog.continueAnyway"), Locale.T("dialog.cancel")) == 0;
-        }
-
-        private static int ChooseCore(IWin32Window? owner, string title, string body, bool danger,
-            params string[] choices)
-        {
-            using var form = new ChoiceForm(title, body, choices, danger);
+            using var form = new ChoiceForm(title, body, choices);
             // 启动阶段（还没有主窗口）owner 为 null：CenterParent 会退化成默认位置，看起来没居中
             form.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
             if (owner != null) form.ShowDialog(owner);
@@ -150,12 +122,12 @@ namespace FlyDisk
             private readonly TextBox _body = new();
             private Button? _cancelButton;
 
-            public ChoiceForm(string title, string body, string[] choices, bool danger = false)
+            public ChoiceForm(string title, string body, string[] choices)
             {
                 ChosenIndex = choices.Length - 1;
 
                 Text = title;
-                ClientSize = new Size(560, 320);
+                ClientSize = new Size(540, 300);
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MaximizeBox = false;
                 MinimizeBox = false;
@@ -163,7 +135,7 @@ namespace FlyDisk
                 StartPosition = FormStartPosition.CenterParent;
 
                 _body.Location = new Point(14, 14);
-                _body.Size = new Size(532, 234);
+                _body.Size = new Size(512, 214);
                 _body.Multiline = true;
                 _body.ReadOnly = true;
                 _body.WordWrap = true;
@@ -177,7 +149,7 @@ namespace FlyDisk
 
                 // 从右往左排：最后一项固定在右下角
                 const int gap = 8;
-                const int width = 120;
+                const int width = 112;
                 const int height = 30;
                 int right = ClientSize.Width - 14;
                 for (int i = choices.Length - 1; i >= 0; i--)
@@ -186,7 +158,7 @@ namespace FlyDisk
                     {
                         Text = choices[i],
                         Size = new Size(width, height),
-                        Location = new Point(right - width, 272),
+                        Location = new Point(right - width, 252),
                         UseVisualStyleBackColor = true,
                     };
                     int index = i;
@@ -203,25 +175,6 @@ namespace FlyDisk
 
                 // 不设 AcceptButton（Enter 不选任何分支）；Esc 等价于"什么都不做"
                 CancelButton = _cancelButton;
-
-                // 强警告：只把标题与"代价最高"的那个按钮标红，背景保持主题色。
-                if (danger)
-                {
-                    ThemePalette palette = ThemeManager.Palette;
-                    ForeColor = palette.DangerText;
-                    if (_cancelButton != null && choices.Length > 1)
-                    {
-                        // 最左边那个（代价最高的选项）标红
-                        foreach (Control control in Controls)
-                        {
-                            if (control is Button button && !ReferenceEquals(button, _cancelButton))
-                            {
-                                button.ForeColor = palette.DangerText;
-                                break;
-                            }
-                        }
-                    }
-                }
             }
 
             protected override void OnShown(EventArgs e)
