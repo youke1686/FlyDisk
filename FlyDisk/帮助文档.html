@@ -595,6 +595,11 @@
 <p>「无搜寻惩罚」「可移动介质」这类与<strong>加速效果</strong>有关的提示，只在「启动加速」的选盘框里出现；校验 L2、重新联机、占用查询的选盘框不显示。</p>
 <p>加速以<strong>整块物理硬盘</strong>为单位，不能只加速其中的某个卷（盘符）。</p>
 <p><strong>可以一次选多块盘</strong>：在列表里<strong>勾选每行前面的复选框</strong>，确定后这些盘会<strong>同时</strong>被加速——每块盘各用各的 iSCSI 端口（从配置端口开始依次递增）与各自的目标名，互不干扰。<strong>每块盘都可以单独配置 L2 缓存</strong>，具体配置方法见设置中的 L2 管理</p>
+
+<h3>硬盘被占用时，能否加速 / 停止？</h3>
+<p>硬盘在<strong>未加速的普通状态</strong>下被其他软件占用时，仍然<strong>支持直接启动加速</strong>，不需要先关闭占用程序。启动过程只是让硬盘短暂脱机后重新挂载，正常情况下相关软件可以继续使用，设计上不应因此受到影响。</p>
+<p>占用在功能上的<strong>唯一限制</strong>发生在<strong>硬盘已经处于加速状态</strong>时：如果仍有软件打开着盘上的文件或目录，点击「停止加速」会被拒绝，程序会列出占用者。关闭占用程序后重试即可；必要时也可以使用「检查占用」或「强制停止」。</p>
+
 <h3>盘信息区</h3>
 <p>选中一行后，下方会显示：</p>
 <ul>
@@ -779,7 +784,7 @@
 <p>目标正在运行，或另一个 FlyDisk 实例正在使用这份缓存。请先点「停止加速」。</p>
 
 <h3>启动失败，说盘被占用 / 无法独占打开？</h3>
-<p>说明盘正在被使用，确认没有别的程序（备份软件、杀毒软件、另一个 FlyDisk 实例）正在使用该盘，再重试。</p>
+<p>普通文件占用不会阻止启动加速；如果仍提示无法独占打开，通常是另一个程序以独占方式持有该盘（例如另一个 FlyDisk 实例、部分备份或磁盘工具）。关闭对应程序后重试。</p>
 
 <h3>提示自动 iSCSI 登录失败（或你已关闭自动登录）？</h3>
 <p>先到「设置」关闭「启用自动 iSCSI 登录」并重新启动加速；启动成功后，到「开始菜单 → Windows 管理工具 → iSCSI 发起程序」手动连接目标（错误提示里会给出目标 IQN 与端点）。首次使用 iSCSI 发起程序的方法如下：</p>
@@ -1034,6 +1039,10 @@
 <p>Acceleration works on a <strong>whole physical disk</strong>; accelerating a single volume (drive letter) is not supported.</p>
 <p><strong>You can select several disks at once</strong>: <strong>tick the checkbox in front of each row</strong>; after confirming, those disks are accelerated <strong>simultaneously</strong> — each disk gets its own iSCSI port (incrementing from the configured port) and its own target name, so they do not interfere. <strong>Every disk can have its own L2 cache</strong>; see "L2 Management" in Settings for how to configure it.</p>
 
+<h3>What if the disk is in use — can I accelerate / stop?</h3>
+<p>When a disk is <strong>not being accelerated</strong> and another program is using it, you can still <strong>start acceleration directly</strong> without closing that program first. Startup only takes the disk briefly offline and mounts it again; normally the program can keep using it and should not be affected by design.</p>
+<p>The <strong>only usage-related limitation</strong> applies while the disk <strong>is accelerated</strong>: if a program still holds files or folders on it, clicking "Stop Acceleration" will be refused and the holders will be listed. Close those programs and retry; if needed, use "Check Usage" or "Force Stop".</p>
+
 <h3>Disk info area</h3>
 <p>After selecting a row, the area below shows:</p>
 <ul>
@@ -1217,7 +1226,7 @@
 <p>The target is running, or another FlyDisk instance is using this cache. Click "Stop Acceleration" first.</p>
 
 <h3>Startup fails, saying the disk is busy / cannot be opened exclusively?</h3>
-<p>The disk is in use. Make sure no other program (backup software, antivirus, another FlyDisk instance) is using it, then retry.</p>
+<p>Normal open file usage does not block acceleration. If it still reports that the disk cannot be opened exclusively, another program is usually holding it exclusively (for example another FlyDisk instance, or some backup / disk tools). Close that program and retry.</p>
 
 <h3>It says automatic iSCSI login failed (or you turned auto-login off)?</h3>
 <p>First turn off "Log in to iSCSI automatically" in Settings and start acceleration again. Once startup succeeds, go to "Start menu → Windows Administrative Tools → iSCSI Initiator" and connect to the target manually (the error message includes the target IQN and endpoint). For first-time use of the iSCSI Initiator, the steps are:</p>

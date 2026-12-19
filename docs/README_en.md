@@ -26,7 +26,7 @@
 
 The takeover is **block-level and whole-disk**:
 
-1. After you click "Start acceleration", the target disk is set **offline** and opened **exclusively**; before any disk is taken offline, FlyDisk checks whether other programs are using it.
+1. After you click "Start acceleration", the target disk is set **offline** and opened **exclusively**. Even if other programs are currently using the disk, you can start acceleration directly without closing them first.
 2. FlyDisk re-exposes it to Windows through its own local iSCSI target, listening **only on the loopback address** (default `127.0.0.1:3260`).
 3. Windows mounts the existing NTFS volume(s) as usual and **the original drive letters come back**.
 4. All reads to that disk go through the L1 / L2 cache; writes go **straight through to the source disk**.
@@ -92,7 +92,7 @@ For the lite package, install the runtime from Microsoft's official page: [dotne
 1. Open [Releases](https://github.com/XuanJade/HDD-Supercharger/releases) and download the package you chose above.
 2. Extract it anywhere and run `FlyDisk.exe` **as administrator**.
 3. On first launch, read the "Please read before use" notice and click **Agree and continue**.
-4. Click **Start acceleration**, select one or more disks in the picker, and confirm the occupancy / risk prompts.
+4. Click **Start acceleration**, select one or more disks in the picker, and confirm the risk prompts.
 5. When startup finishes, open This PC and confirm the original drive letters are back; reads to those disks now go through the cache.
 6. To use L2, open "Settings -> **L2 Management**" and choose a cache volume and limit for each disk; L1 works without L2.
 7. To stop, click **Stop acceleration**. If files on the disk are still open, FlyDisk refuses to stop and lists the holders; close them, or force stop (which abandons in-flight commands and marks the ledger dirty, requiring verification next time).
@@ -111,7 +111,7 @@ The Chinese [5-minute tutorial](教程_5分钟上手.md) has the same steps with
 - **L2 disk boundary**: with L2 the disk stays offline after stop; manual re-online, another PC, or a dual-boot OS can make the cache stale. Verify L2 before trusting it.
 - **Local iSCSI has no authentication yet**: the target listens on loopback only (default `127.0.0.1`, enforced by Settings), but any local process could still connect to it. Use only on a trusted single-user machine.
 - **Not supported as targets**: system disk, program disk, page-file disk, read-only disks, and disks without a stable identity. Mechanical / removable media only warn; 4Kn / 520 / 528-byte sectors and SMR drives are not fully validated yet.
-- **Close programs holding files before stopping**: FlyDisk checks for active initiator connections and in-flight commands before allowing a stop.
+- **Disk usage limits**: when a disk is **not being accelerated**, other programs holding files on it do **not** prevent starting acceleration — no need to close them first, and they should keep working normally by design. The **only usage-related limitation** is that while the disk **is accelerated**, you cannot stop acceleration if programs still hold files/folders on it (FlyDisk refuses and lists the holders; close them and retry).
 
 ---
 
