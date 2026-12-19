@@ -702,8 +702,7 @@ namespace FlyDisk
             if (IsHandleCreated && !IsDisposed)
             {
                 try { BeginInvoke(new Action(UpdateSelection)); }
-                catch (InvalidOperationException) { /* 窗口正在关闭 */ }
-                catch (ObjectDisposedException) { /* 窗口已销毁 */ }
+                catch (InvalidOperationException) { /* 窗口正在关闭或已销毁（ObjectDisposedException 派生自它） */ }
             }
         }
 

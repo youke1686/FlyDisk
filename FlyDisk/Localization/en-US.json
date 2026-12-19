@@ -7,7 +7,7 @@
   "menu.language": "🌍 Language",
   "menu.language.zh": "简体中文",
   "menu.language.en": "English",
-  "main.github.starHint": "If it solved your problem, give it a star →",
+  "main.github.starHint": "If it works well for you, give the author a star",
   "main.github.placeholder": "(Click to open)",
 
   "common.ok": "OK",
@@ -36,10 +36,10 @@
   "disk.modelSerial": "{0} · Serial {1}",
   "disk.notConnected": "Not connected ({0})",
 
-  "main.subtitle.local": "—— HDD Block-Level Accelerator",
-  "main.subtitle.remote": "—— Remote Accelerator",
-  "main.subtitle.remoteServer": "—— Remote Server",
-  "main.subtitle.remoteClient": "—— Remote Client",
+  "main.subtitle.local": "HDD Block-Level Accelerator",
+  "main.subtitle.remote": "Remote Accelerator",
+  "main.subtitle.remoteServer": "Remote Server",
+  "main.subtitle.remoteClient": "Remote Client",
 
   "main.button.start": "Start Acceleration",
   "main.button.starting": "Starting...",
@@ -568,6 +568,7 @@
 
   "engine.online.openFailed": "Cannot open \\\\.\\PhysicalDrive{0}: {1}",
   "engine.online.failed": "Failed to bring disk {0} online (a program may still be using it). You can alternatively use Disk Management → Online.",
+  "engine.online.clearReadOnlyFailed": "Failed to clear the read-only attribute on disk {0}: {1}",
   "engine.online.failedWithError": "Failed to bring disk {0} online: {1}",
 
   "engine.start.noDisk": "No physical disk selected to accelerate: click \"Start\" again and pick a disk.",
@@ -576,6 +577,7 @@
   "engine.start.readOnly": "Disk {0} is marked read-only (disk attribute) and cannot be a read/write target.",
   "engine.start.cloneDiskOffline": "⚠ The iSCSI clone of the accelerated disk (Disk {0}) is kept offline by the system (most likely judged as a redundant path to the source disk), so it will not show up. Please bring it online in Disk Management to get its volume and original drive letter back.",
   "engine.start.cloneDiskReadOnly": "⚠ The iSCSI clone of the accelerated disk (Disk {0}) is marked read-only and cannot be used normally. Please clear its read-only attribute in Disk Management.",
+  "engine.start.sourceNotOffline": "The source disk is not offline; clone-disk check refused to pass (to prevent same-identity dual writes). Close programs using the source disk and retry.",
   "engine.start.cloneDiskNotAppeared": "Automatic login succeeded, but the iSCSI clone of the accelerated disk did not appear to the system (it may have been refused mounting).",
   "engine.start.noIdentity": "Disk {0} ({1}) has no serial number (no stable identity): disks of the same model cannot be told apart reliably and the wrong disk may be picked, so it cannot be the acceleration target.",
   "engine.start.noSsdPath": "SSD L2 cache is enabled but no cache directory is configured (SsdCachePath in config.json).",

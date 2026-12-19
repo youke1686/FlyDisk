@@ -1008,43 +1008,6 @@ namespace FlyDisk.Engine
         /// <summary>回退逐号探测时的上限（正常走 PhysicalDiskControl 全量盘号，不再受此值限制）</summary>
         private const int MaxProbedDiskNumber = 256;
 
-        /// <summary>判断物理盘是否与源盘同一稳定身份（排除源盘自身盘号）</summary>
-        private static bool SameDiskIdentity(PhysicalDiskInfo candidate, BlockSourceInfo source, int sourceDiskNumber)
-        {
-            if (candidate == null || source == null) return false;
-            if (sourceDiskNumber >= 0 && candidate.DiskNumber == sourceDiskNumber) return false;
-            if (candidate.SerialNumber.Length == 0 || source.SerialNumber.Length == 0) return false;
-            if (!string.Equals(candidate.SerialNumber, source.SerialNumber, StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            // INQUIRY 的标准产品串只有 16 字符：克隆盘是 iSCSI 设备，它的 ProductId 可能被截成源盘
-            // 产品串的前 16 字符（Model = 厂商 + 空格 + 产品串）。序列号仍然必须完整相等，足以排除无关盘。
-            string candidateModel = (candidate.Model ?? string.Empty).Trim();
-            string sourceModel = (source.Model ?? string.Empty).Trim();
-            if (candidateModel.Length == 0 || sourceModel.Length == 0) return false;
-            if (string.Equals(candidateModel, sourceModel, StringComparison.OrdinalIgnoreCase)) return true;
-
-            string vendor = (source.VendorId ?? string.Empty).Trim();
-            string product = (source.ProductId ?? string.Empty).Trim();
-            if (product.Length > 16)
-            {
-                string truncatedProduct = product.Substring(0, 16).Trim();
-                string expectedModel = vendor.Length == 0 ? truncatedProduct : vendor + " " + truncatedProduct;
-                if (string.Equals(candidateModel, expectedModel, StringComparison.OrdinalIgnoreCase)) return true;
-
-                string candidateProduct = (candidate.ProductId ?? string.Empty).Trim();
-                if (candidateProduct.Length > 0 &&
-                    string.Equals(candidateProduct, truncatedProduct, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals((candidate.VendorId ?? string.Empty).Trim(), vendor, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-
-            // 兜底：源型号前 16 字符（旧设备描述符可能未单独给出厂商/产品串）
-            if (sourceModel.Length <= 16) return false;
-            string truncatedModel = sourceModel.Substring(0, 16).TrimEnd();
-            return string.Equals(candidateModel, truncatedModel, StringComparison.OrdinalIgnoreCase);
-        }
-
         /// <summary>
         /// 等克隆盘进系统视野的**保险丝**（毫秒）与轮询间隔。
         ///
@@ -1063,8 +1026,10 @@ namespace FlyDisk.Engine
         /// 返回 null = 通过；否则返回**已本地化**的失败原因，由调用方包成
         /// <see cref="IscsiCloneCheckException"/>，让整批启动终止。
         ///
-        /// 新出现的盘按**源盘身份**（型号 + 序列号；兼容 INQUIRY 把产品串截到 16 字符）过滤，
-        /// 只认本盘的克隆盘：窗口期内新插入的 U 盘 / 其他硬盘不能被记入克隆盘号或误判失败。
+        /// **为什么不再做身份筛选**：会话按"依次登录"执行，上一块盘的克隆盘在下一块登录前就已经在
+        /// 系统视野里，所以差集里只会出现本会话的新盘——不需要"认领哪块是自己的"。
+        /// （曾按"型号 + 容量"过滤，但 INQUIRY 会把产品串截到 16 字符，与源盘完整串不相等，
+        ///   可能把真正的克隆盘也滤掉；会话级判据从根上不需要它。）
         ///
         /// ⚠ 本方法跑在 `Task.Run` 的线程池线程上（启停已移到后台）。
         /// ⚠ 已知盲区：上次崩溃残留的克隆盘在登录前就已在系统里，不落在差集里 ⇒ 本检查不报；
@@ -1073,11 +1038,11 @@ namespace FlyDisk.Engine
         private string? CheckCloneDisk(HashSet<int> diskNumbersBefore)
         {
             long deadline = Environment.TickCount64 + CloneDiskWaitMs;
+            // 每块克隆盘只自动联机一次：失败后不再反复改系统状态，直接把原问题报给上层。
+            var onlineAttempted = new HashSet<int>();
             while (true)
             {
                 var appeared = new List<PhysicalDiskInfo>();
-                BlockSourceInfo? sourceInfo = _sourceInfo;
-                int sourceDiskNumber = _device?.DiskNumber ?? -1;
                 foreach (int n in ScanProbedDiskNumbers())
                 {
                     if (diskNumbersBefore.Contains(n)) continue;
@@ -1092,15 +1057,6 @@ namespace FlyDisk.Engine
                         LogService.DebugFile($"克隆盘检查：新出现的磁盘 {n} 探测失败（{ex.GetType().Name}）：{ex.Message}");
                         continue;
                     }
-
-                    // 只认身份与源盘一致的克隆盘：窗口期内新插入的 U 盘/其他硬盘不能被记入
-                    // 克隆盘号列表（否则重新联机守卫/占用查询会作用到无关盘，启动检查也会误判失败）。
-                    if (sourceInfo != null && !SameDiskIdentity(probed, sourceInfo, sourceDiskNumber))
-                    {
-                        LogService.DebugFile(
-                            $"克隆盘检查：新出现的磁盘 {n} 与源盘身份不符（型号/序列号不匹配），忽略");
-                        continue;
-                    }
                     appeared.Add(probed);
                 }
 
@@ -1109,11 +1065,75 @@ namespace FlyDisk.Engine
                     string? problem = EvaluateAppearedDisks(appeared);
                     if (problem == null)
                     {
+                        if (_device == null ||
+                            !_device.TryGetCurrentAttributes(out bool sourceStillOffline, out _) ||
+                            !sourceStillOffline)
+                        {
+                            LogService.DebugFile(
+                                "克隆盘检查：源盘不是脱机状态（或属性读不到），拒绝通过克隆盘检查（防止同签名双写）");
+                            return Locale.T("engine.start.sourceNotOffline");
+                        }
                         // 记下克隆盘号：占用查询要靠它标注"(加速中)"，重新联机的守卫也要用它
                         int[] cloneNumbers = new int[appeared.Count];
                         for (int i = 0; i < appeared.Count; i++) cloneNumbers[i] = appeared[i].DiskNumber;
                         Volatile.Write(ref _cloneDiskNumbers, cloneNumbers);
+                        return null;
                     }
+
+                    // 系统把克隆盘判成"源盘的冗余路径"时会保持脱机/只读。源盘此刻必须仍是脱机，
+                    // 克隆盘才是唯一在线副本；若源盘已被系统回滚成联机，绝不能把克隆盘也联机
+                    // （两块同签名盘同时在线 = 双写）。读不到属性也按不安全处理。
+                    if (_device == null ||
+                        !_device.TryGetCurrentAttributes(out bool sourceOffline, out _) ||
+                        !sourceOffline)
+                    {
+                        LogService.DebugFile(
+                            "克隆盘检查：源盘不是脱机状态（或属性读不到），拒绝自动联机克隆盘（防止同签名双写）");
+                        return problem;
+                    }
+
+                    bool attempted = false;
+                    foreach (PhysicalDiskInfo disk in appeared)
+                    {
+                        if (disk.IsOnline) continue;
+                        if (!onlineAttempted.Add(disk.DiskNumber)) continue;
+
+                        attempted = true;
+                        LogService.DebugFile(
+                            $"克隆盘检查：磁盘 {disk.DiskNumber} 被系统判为脱机，尝试自动联机一次" +
+                            "（源盘已脱机独占，克隆盘是唯一在线副本）");
+
+                        if (PhysicalDiskHandle.TryOnline(disk.DiskNumber, out string onlineError, isClone: true))
+                        {
+                            Thread.Sleep(500);
+                            try
+                            {
+                                PhysicalDiskInfo after = PhysicalDiskHandle.Probe(disk.DiskNumber);
+                                LogService.DebugFile(
+                                    $"克隆盘检查：自动联机后 磁盘 {disk.DiskNumber} " +
+                                    $"脱机={(after.IsOnline ? "否" : "是")}，只读={(after.IsReadOnly ? "是" : "否")}");
+                            }
+                            catch (Exception ex)
+                            {
+                                LogService.DebugFile(
+                                    $"克隆盘检查：自动联机后复探磁盘 {disk.DiskNumber} 失败：{ex.Message}");
+                            }
+                        }
+                        else
+                        {
+                            LogService.DebugFile(
+                                $"克隆盘检查：磁盘 {disk.DiskNumber} 自动联机失败：{onlineError}");
+                        }
+                    }
+
+                    if (attempted)
+                    {
+                        // 给 partmgr / PnP 半秒沉降，再回到循环顶部重新判定；仍异常时由
+                        // onlineAttempted 挡住重复联机，直接返回原问题。
+                        Thread.Sleep(500);
+                        continue;
+                    }
+
                     return problem;
                 }
 

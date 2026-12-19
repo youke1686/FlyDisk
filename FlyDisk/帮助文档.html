@@ -593,7 +593,7 @@
 <p>列表<strong>按盘符排序</strong>：有盘符的在前（按首盘符字母升序），没有盘符的其次，脱机的排在最后；程序里所有选盘框都用同一套顺序。</p>
 <p>盘名的格式全程序统一：<strong>盘号 + 盘符（或「脱机」）+ 型号 + 容量</strong>，容量按 TiB / GiB / MiB 自动换档；型号读不到时写「未知型号」。</p>
 <p>「无搜寻惩罚」「可移动介质」这类与<strong>加速效果</strong>有关的提示，只在「启动加速」的选盘框里出现；校验 L2、重新联机、占用查询的选盘框不显示。</p>
-<p>目前仅能同时加速一整块物理硬盘，不单卷（单盘符）加速 。</p>
+<p>加速以<strong>整块物理硬盘</strong>为单位，不能只加速其中的某个卷（盘符）。</p>
 <p><strong>可以一次选多块盘</strong>：在列表里<strong>勾选每行前面的复选框</strong>，确定后这些盘会<strong>同时</strong>被加速——每块盘各用各的 iSCSI 端口（从配置端口开始依次递增）与各自的目标名，互不干扰。<strong>每块盘都可以单独配置 L2 缓存</strong>，具体配置方法见设置中的 L2 管理</p>
 <h3>盘信息区</h3>
 <p>选中一行后，下方会显示：</p>
@@ -1041,7 +1041,7 @@
 <p>The list is <strong>sorted by drive letter</strong>: disks with drive letters first (ascending by the first letter), disks without letters next, offline disks last. All disk pickers in the program use the same order.</p>
 <p>Disk names have the same format everywhere: <strong>disk number + drive letters (or "offline") + model + capacity</strong>; capacity automatically switches between TiB / GiB / MiB, and an unreadable model is shown as "Unknown model".</p>
 <p>Hints about <strong>acceleration benefit</strong> such as "no seek penalty" and "removable media" appear only in the "Start Acceleration" picker, not in the Verify L2, Re-online, or Disk Usage pickers.</p>
-<p>For now you can accelerate only a whole physical disk at once; per-volume acceleration is not supported.</p>
+<p>Acceleration works on a <strong>whole physical disk</strong>; accelerating a single volume (drive letter) is not supported.</p>
 <p><strong>You can select several disks at once</strong>: <strong>tick the checkbox in front of each row</strong>; after confirming, those disks are accelerated <strong>simultaneously</strong> — each disk gets its own iSCSI port (incrementing from the configured port) and its own target name, so they do not interfere. <strong>Every disk can have its own L2 cache</strong>; see "L2 Management" in Settings for how to configure it.</p>
 
 <h3>Disk info area</h3>

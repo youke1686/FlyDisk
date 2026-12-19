@@ -7,7 +7,7 @@
   "menu.language": "🌍 语言 (Language)",
   "menu.language.zh": "简体中文",
   "menu.language.en": "English",
-  "main.github.starHint": "如果解决了你的问题，就随手给一颗star支持一下吧 →",
+  "main.github.starHint": "感觉好用的话，去给作者点个小星星",
   "main.github.placeholder": "（点击前往）",
 
   "common.ok": "确定",
@@ -36,10 +36,10 @@
   "disk.modelSerial": "{0} · 序列号 {1}",
   "disk.notConnected": "未连接（{0}）",
 
-  "main.subtitle.local": "—— 机械硬盘块级加速器",
-  "main.subtitle.remote": "—— 远程加速器",
-  "main.subtitle.remoteServer": "—— 远程服务端",
-  "main.subtitle.remoteClient": "—— 远程客户端",
+  "main.subtitle.local": "机械硬盘块级加速器",
+  "main.subtitle.remote": "远程加速器",
+  "main.subtitle.remoteServer": "远程服务端",
+  "main.subtitle.remoteClient": "远程客户端",
 
   "main.button.start": "启动加速",
   "main.button.starting": "启动中...",
@@ -568,6 +568,7 @@
 
   "engine.online.openFailed": "无法打开 \\\\.\\PhysicalDrive{0}：{1}",
   "engine.online.failed": "磁盘 {0} 联机失败（可能仍有程序占用它）。可改用「磁盘管理 → 联机」。",
+  "engine.online.clearReadOnlyFailed": "磁盘 {0} 清除只读属性失败：{1}",
   "engine.online.failedWithError": "磁盘 {0} 联机失败：{1}",
 
   "engine.start.noDisk": "尚未选择要加速的物理盘：请重新点击「启动加速」并选择一块盘。",
@@ -576,6 +577,7 @@
   "engine.start.readOnly": "磁盘 {0} 被置为只读（磁盘属性），无法作为读写目标。",
   "engine.start.cloneDiskOffline": "⚠ 加速盘的 iSCSI 克隆盘（磁盘 {0}）被系统保持脱机（多半是被判成了源盘的「冗余路径」），它不会出现在系统里。请在「磁盘管理」中对它执行「联机」，让卷和原盘符回来。",
   "engine.start.cloneDiskReadOnly": "⚠ 加速盘的 iSCSI 克隆盘（磁盘 {0}）被系统置为只读，无法正常读写。请在「磁盘管理」中清除该盘的只读属性。",
+  "engine.start.sourceNotOffline": "源盘当前不是脱机状态，拒绝通过克隆盘检查（防止同签名双写）；请停止其他占用源盘的程序后重试。",
   "engine.start.cloneDiskNotAppeared": "自动登录成功，但加速盘的 iSCSI 克隆盘没有进入系统视野（可能被系统拒绝挂载）。",
   "engine.start.noIdentity": "磁盘 {0}（{1}）没有序列号（无稳定身份）：无法可靠区分同型号设备、可能指错盘，不能作为加速目标。",
   "engine.start.noSsdPath": "启用了 SSD 二级缓存但没有配置缓存目录（config.json 的 SsdCachePath）。",

@@ -23,7 +23,7 @@
   （**只读存档，不要在其中继续开发**）。
 - **只做读缓存**：写路径是**写透传**（+ 写命中刷新 W1 + 块级失效），不做 WriteBack。
 - **使用了 L2 的盘在停止加速后保持脱机是设计，不是 bug**（盘归本程序管，跨重启的 L2 缓存才敢采信）；要还盘给系统走菜单「重新联机硬盘」。**未使用 L2 的盘**在用户主动停止成功后由界面层**自动尝试联机一次**（失败只落主界面日志，可再用菜单重试）；启动失败清理 / 克隆盘重试 / 关机路径不联机。
-- 项目处于 **Beta** 阶段，以 **GPL-3.0-or-later** 发布。
+- 项目处于 **Beta** 阶段，当前版本 **0.2.0-beta**，以 **GPL-3.0-or-later** 发布。
 
 ### 单进程内的分层（命名空间）
 
@@ -56,7 +56,7 @@
   机械盘、可移动介质只**警告**；L2 缓存目录必须与被加速盘**不同盘**（启动即拒绝同盘，纯写放大）。
   分页文件盘判据统一走 `PhysicalDiskHandle.DescribeTargetDiskBlockReason`（整盘脱机会让内核换页失败，直接蓝屏 `0x7A`）。
   身份串统一由 `PhysicalDiskHandle.DescribeIdentity` 产出（**没有**型号/容量回落；远程形态同样"无身份即拒绝"）。
-- **脱机前占用检查**（2026-11-21 新增，界面层；见 [`docs/启动前占用检查_设计与施工计划.md`](docs/启动前占用检查_设计与施工计划.md)）：
+- **脱机前占用检查**（界面层）：
   本地「启动加速」在选盘与 L2 配置/容量校验之后、**任何盘脱机之前**，逐盘串行调用 Handle2 扫描
   （复用「占用查询」的进度框与结果框）。查到占用时，结果框顶部用 `DangerText` 红字标出
   「❌硬盘被占用：…请关闭这些程序后重试」（与选盘框报错同色），关闭后分支框「继续启动 / 终止启动」；
@@ -65,6 +65,7 @@
   「校验 L2」入口在 `L2VerifyForm` 之前做同样的检查（选项「继续校验 / 终止校验」，因为 `OpenReadOnly` 同样会脱机）；
   启动预检里触发的校验不重复检查。引擎不参与这项判断（拦截一律在 UI）。
 - **独占**：`IOCTL_DISK_SET_DISK_ATTRIBUTES`（`persist=true`）整盘脱机 + `dwShareMode=0` 独占打开。
+  **原本联机的源盘脱机成功后必须立即发 `IOCTL_DISK_UPDATE_PROPERTIES` 刷新 partmgr 属性缓存**——否则紧接着登录同签名 iSCSI 克隆盘时，系统可能仍按旧状态把它判成源盘的冗余路径并置为脱机 + 只读（尤其源盘正被占用时更容易触发）。
   脱机 / 查询用的临时探针句柄一律按 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` 打开
   （只要不许别人写就会撞上 `ERROR_SHARING_VIOLATION (32)`）；独占只由 `dwShareMode=0` 的那次打开保证。
 - **首次启动确认**：`DiskConfig.WarningAccepted` 为 `false` 时，`Program.Main` 在语言确定后、旧 L2 检查前显示
@@ -78,8 +79,9 @@
   然后**内联继续等**，直到真正空闲才执行释放；原"60 秒到点强制释放"已删除（会在命令仍在跑时释放 Slab 与句柄）。
   **永不强放**：释放与关句柄必须完整执行，卡住就无限期等。此期间 `TargetService.IsStopping=true`，
   禁止重入、改设置、校验、重新联机；强制停止开始时主界面日志会提示"可用任务管理器关闭本程序"。
+  `StopCore` 整体包在 `try/finally` 中：任何异常路径也会释放缓存、关闭 / 恢复源盘句柄并清 `_cleanupPending`。
   三态差异：普通停止先做空闲预检、成功即干净账本；**强制停止**（`ForceStop`）跳过守卫与预检、超时落脏账本、
-  完成后**不自动联机**；关机与强制停止同核心。
+  完成后**不自动联机**；关机与强制停止同核心。多盘停止时界面按会话隔离异常，单个会话出错不中断其余盘的停止。
 - **脏账本不碰容器**：`CommitLedger(Dirty)` 只写 `index.bin`，不 `FlushFileBuffers`、不 `Dispose` 容器——
   此刻可能仍有命令在写容器，而 `FileStream` 不是线程安全的。半成品条目由下次的逐块校验作废。
 - **停止失败 → 三分支**：每块失败盘各问一次（`检查占用` / `强制停止` / `确认`，最右的"确认"= 什么都不做，
@@ -111,7 +113,8 @@
   口径（改动集中在 `Form1`，引擎只改一处必须改的）：
   - **一块盘 = 一个 `TargetService` 实例**（`Form1.Session`）：所有盘（**包括第一块**）都走同一个 `CreateSession`，
     各自持有一份 `DiskConfig.Clone()` 副本（第一块不再直接持有全局 `_config`）——**端口 = 配置端口 + 序号、
-    IQN = 配置 IQN + 后缀**（每块盘各用各的端点，互不干扰）。
+    IQN = 配置 IQN + 后缀**（每块盘各用各的端点，互不干扰）。启动前界面校验「监听端口 + 序号」不超过 65535；
+    引擎启动校验（本地与远程）强制监听地址为本机回环且端口在 `[1, 65535]`。
   - **每块盘各自一份 L2**：`DiskConfig.L2Disks` 按盘身份（`型号|序列号`）记录该盘的 L2 卷、上限与启用开关，
     容器放在 `<卷根>\FlyDisk.Cache\<设备身份散列>\`；**没有条目或条目 `Enabled=false`** 的盘只跑 L1 + 写透传；
     有条目但 `CacheVolume` 为空 / `MaxBytes <= 0` = **配置不完整**，启动会被拒绝（见 §2.3）。
@@ -121,14 +124,15 @@
     自己登录的那块盘没出现 ⇒ `engine.start.cloneDiskNotAppeared`；出现但被判脱机/只读 ⇒ `cloneDiskOffline` / `cloneDiskReadOnly`。
   - **整套重试只针对克隆盘类失败**（`IscsiCloneCheckException`）：停止全部已起会话 → 等 1 秒 → **不重跑 L2 预检**
     （用户已拍过板）→ 重跑整批一次；其余失败（含登录失败）一律直接终止。
-    克隆盘检查失败时，`TargetService` **先登出本轮自动挂载的会话**（最多 5 次、约 2 秒）再走 `StopCore`：
-    不登出的话，界面的整套重试会新建引擎实例，而新实例对旧会话一无所知，登录必被
-    `0xEFFF003F`（该目标已有会话）拒绝，残留克隆盘还会让后续逐号 Probe 卡在内核里（界面假死）。
-    登出最终失败时，异常带 `InitiatorLoggedOut=false`，界面**跳过整套重试**并提示去「iSCSI 发起程序」手动断开。
-    每次 `IscsiInitiator.Connect` 前也会对同 IQN 的残留会话做一次登出（只匹配本盘 IQN，不碰同批其它盘）；
-    启动期 `CleanupStale` 还会连同 `-2`/`-3` 等派生 IQN 与端口一起清。
+    克隆盘检查失败时，`TargetService` **先登出本轮自动挂载的会话**（按 0s / 0.5s / 1s 重试 3 次）再走 `StopCore`：
+    不登出的话，界面的整套重试会新建引擎实例，而新实例对旧会话一无所知，登录可能被
+    `0xEFFF003F`（该目标已有会话）拒绝。启动期 `CleanupStale` 连同 `-2`/`-3` 等派生 IQN 与对应端口范围一起清理，
+    并对同一会话去重登出。克隆盘检查**不按身份过滤**新出现的盘（会话级差集即可；按型号过滤会被 iSCSI INQUIRY
+    16 字符产品串截断误滤掉真正的克隆盘）；若克隆盘被系统判成冗余路径而脱机/只读，源盘保持脱机时允许对克隆盘清除只读并自动联机一次；
+    盘号扫描优先用 `PhysicalDiskControl.GetPhysicalDiskIndexList()` 全量枚举，失败回退 `0..255`。
   - **检查器覆盖所有会话**：简要页顶部有「选择盘」下拉（只有一块盘时隐藏）；详细页依次列出**所有盘**的完整信息，
-    整段可复制。
+    整段可复制。读速采样只在定时器节拍（及首次打开）进行，切页签 / 换盘 / 切语言不写采样环；列宽缓存键含 DPI。
+    最小化时显示置顶 50×50 悬浮小方块，恢复时自动隐藏。
   - 与远程形态的关系不变：远程仍是**单会话**，且与本地加速互斥（本地有会话在跑时「远程」置灰）。
     远程的 L2 暂沿用旧版单盘字段（`EnableSsdCache` / `SsdCachePath` / `SsdCacheMaxBytes`）作兼容兜底。
 
@@ -201,8 +205,8 @@
   新建 = 末尾加**空行**
   （卷与上限留空，不预填任何卷）；删除 = 移除条目**并删除缓存文件**（二次确认）；
   「清空缓存内容」= 保留配置、只删内容、实占归 0；未识别行只读；未接上的盘也能编辑卷与上限。
-  **选了盘但卷为空 / 上限无效的行 = 配置不完整**：允许留空保存，但启动前统一拦截、拒绝启动
-  （`Form1.ValidateL2ConfigForStart`），绝不静默当成"这块盘不启用"。
+  **选了盘但卷为空 / 上限无效（< 0.1 GiB）的行 = 配置不完整**：允许留空保存（存 0），但启动前统一拦截、拒绝启动
+  （`Form1.ValidateL2ConfigForStart`），绝不静默当成"这块盘不启用"；保存时不得因单行不完整而丢弃整个窗口的编辑。
   关闭时「确定」保存、「取消」不生效。
   目录统一为 `<卷根>\FlyDisk.Cache\<设备身份散列>\`，`SsdCacheService.DescribeAllL2Caches` 只扫
   `FlyDisk.Cache` 下的**一级子目录**（旧布局不再扫描）。
@@ -275,15 +279,14 @@ d:\projects\FlyDisk\
 │                                  #   最后要求人工停止加速后未加速回读一遍；报告与操作记录写 docs/测试报告/
 ├── 原理演示.html                   # 原理演示页
 ├── docs/
+│   ├── README.md                  # docs 索引（区分当前有效文档与历史分支留档）
 │   ├── README_en.md               # README 英文版
-│   ├── 测试报告/                   # smoke_stress.py 每次运行留下的报告与操作记录（ops-*.bin），随 PR 提交
+│   ├── 教程_5分钟上手.md          # 面向新用户的 5 分钟上手教程
+│   ├── 发布说明_v0.2.0-beta.md    # 当前版本（0.2.0-beta）发布说明
 │   ├── res/                       # README 用到的截图
-│   ├── PR13整改施工计划.md                  # ★ 多盘同时加速 / 全成或全不成 / 无身份拒绝的实施计划（D1–D19）
-│   ├── PR13阶段2-4施工计划.md               # ★ 会话平等化 / 每盘独立 L2 / 新 L2 管理与设置两栏
-│   ├── 启动前占用检查_设计与施工计划.md      # ★ 启动 / 校验 L2 脱机前的 Handle2 占用检查（2026-11-21）
-│   ├── 未启用-开机自动化/                   # ★ 已停用的「开机自启 + 开机保持脱机」（不参与编译；见其中 README）
-│   └── iSCSI克隆盘被判冗余路径_排障记录.md   # ★ 已知缺陷的排障记录（根因待查明，见 TODO）
-├── FlyDisk/                       # ★ 唯一项目：WinForms 管理员程序 + 引擎层
+│   ├── 未启用-开机自动化/         # 已停用的「开机自启 + 开机保持脱机」（不参与编译；见其中 README）
+│   └── iSCSI克隆盘被判冗余路径_排障记录.md   # 已知缺陷的排障记录（根因待查明）
+├── FlyDisk/                       # ★ 主程序：WinForms 管理员程序 + 引擎层
 │   ├── FlyDisk.slnx / FlyDisk.csproj
 │   ├── app.manifest               # requireAdministrator（脱机 + 独占 PhysicalDrive 必需）
 │   ├── Program.cs                 # 入口 + 未处理异常兜底
@@ -298,6 +301,9 @@ d:\projects\FlyDisk\
 │   ├── Licenses/                  # 随程序分发的许可证全文
 │   ├── icons/                     # 应用图标（浅/深，ico + png + 源 svg）
 │   └── bin/ obj/ .vs/             # 生成产物与 IDE 缓存（禁止手工修改）
+├── FlyDisk.ISCSI/                 # iSCSI 库 fork（源于 ISCSI 1.5.6，LGPL-3.0-or-later）
+│                                  #   主程序通过 ProjectReference 引用；含 SYNC CACHE / FUA / WCE / Stop()
+│                                  #   与 E-01 输入校验、CountdownLatch 重写等加固
 └── 废/                            # ★ 归档区：仅存档，不要在此继续开发
     ├── 阶段一-WinFsp文件系统层/     # 阶段一的文件系统实现
     ├── 阶段一-IPC与SCM/            # 阶段一双进程形态（Core / Service / IpcClient / ServiceControlService）
@@ -370,7 +376,8 @@ d:\projects\FlyDisk\
 | --- | --- |
 | 目标框架 | .NET 10.0（`net10.0-windows`） |
 | 语言特性 | nullable、隐式 using；`AllowUnsafeBlocks` **必需**（`CacheService` 的指针操作 + `PhysicalDiskHandle` 的原始扇区读写） |
-| 外部依赖 | NuGet `ISCSI` 1.5.6（iSCSI 协议层）+ `DiskAccessLibrary.Win32` 1.6.3（`Disk` 基类与 Win32 助手），均 LGPL-3.0；`System.ServiceProcess.ServiceController` 10.0.12（拉起 MSiSCSI 服务） |
+| 外部依赖 | 仓库内 fork `FlyDisk.ISCSI`（源于 `ISCSI` 1.5.6，iSCSI 协议层 / SCSI 命令分发，经 `ProjectReference` 引用）+ NuGet `DiskAccessLibrary.Win32` 1.6.3（`Disk` 基类与 Win32 助手），均 LGPL-3.0-or-later；`System.ServiceProcess.ServiceController` 10.0.12（拉起 MSiSCSI 服务，MIT） |
 | 管理员权限 | `app.manifest` 声明 `requireAdministrator` |
-| 数据目录 | `%ProgramData%\FlyDisk\`：`config.json`（**用户可手动修改**）+ `state.json`（程序本地状态，**不应手改**，顶部带多行注释）+ `debug-security.log` + `crash.log` + 落盘的帮助文档；L2 容器与索引在各缓存卷的 `FlyDisk.Cache\<设备身份散列>\`（`cache.dat` / `index.bin`，v4 账本头含源盘写入计数基线）。两个 JSON 都带 `SchemaVersion`，版本不符 ⇒ 旧文件改名 `.old` 并出厂重置（不迁移）。升级到账本 v4 后**不支持降级**：旧 exe 会把 v4 当版本不符而启动失败，需手动删除缓存目录。旧布局（`FlyDisk.Cache` 根目录下的同名文件）不再支持，启动时提示删除 |
-| 解决方案 | `FlyDisk/FlyDisk.slnx`（只含一个项目） |
+| 数据目录 | `%ProgramData%\FlyDisk\`：`config.json`（**用户可手动修改**）+ `state.json`（程序本地状态，**不应手改**，顶部带多行注释）+ `debug-security.log` + `crash.log` + 落盘的帮助文档；L2 容器与索引在各缓存卷的 `FlyDisk.Cache\<设备身份散列>\`（`cache.dat` / `index.bin`，v4 账本头含源盘写入计数基线）。两个 JSON 都带 `SchemaVersion`，解析失败 / 版本不符 ⇒ 旧文件改名 `.old` 并出厂重置（不迁移；已有 `.old` 时先挪成 `.old.prev` 保留）；读取时 IO 失败（被杀软 / 备份程序短暂占用等）会重试 3 次，仍失败则抛 `IOException` 中止启动，绝不把它当成损坏去重置。升级到账本 v4 后**不支持降级**：旧 exe 会把 v4 当版本不符而启动失败，需手动删除缓存目录。旧布局（`FlyDisk.Cache` 根目录下的同名文件）不再支持，启动时提示删除 |
+| 解决方案 | `FlyDisk/FlyDisk.slnx`（含主程序项目；其 `ProjectReference` 连带构建 `FlyDisk.ISCSI`） |
+| 当前版本 | `0.2.0-beta`（`FlyDisk/FlyDisk.csproj` 的 `Version` / `AssemblyVersion` / `FileVersion`，修改时三行同步） |

@@ -127,7 +127,7 @@ namespace FlyDisk
                 ChosenIndex = choices.Length - 1;
 
                 Text = title;
-                ClientSize = new Size(540, 300);
+                ClientSize = new Size(560, 320);
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MaximizeBox = false;
                 MinimizeBox = false;
@@ -135,7 +135,7 @@ namespace FlyDisk
                 StartPosition = FormStartPosition.CenterParent;
 
                 _body.Location = new Point(14, 14);
-                _body.Size = new Size(512, 214);
+                _body.Size = new Size(532, 234);
                 _body.Multiline = true;
                 _body.ReadOnly = true;
                 _body.WordWrap = true;
@@ -149,7 +149,7 @@ namespace FlyDisk
 
                 // 从右往左排：最后一项固定在右下角
                 const int gap = 8;
-                const int width = 112;
+                const int width = 120;
                 const int height = 30;
                 int right = ClientSize.Width - 14;
                 for (int i = choices.Length - 1; i >= 0; i--)
@@ -158,7 +158,7 @@ namespace FlyDisk
                     {
                         Text = choices[i],
                         Size = new Size(width, height),
-                        Location = new Point(right - width, 252),
+                        Location = new Point(right - width, 272),
                         UseVisualStyleBackColor = true,
                     };
                     int index = i;

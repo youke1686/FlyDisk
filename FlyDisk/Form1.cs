@@ -181,6 +181,8 @@ namespace FlyDisk
             _languageMenuItem.DropDownItems.Add(_enLanguageMenuItem);
             menuStrip1.Items.Add(_languageMenuItem);
 
+            StyleMenuItems();   // 顶栏菜单统一加大内边距（语言项此时也已加入）
+
             // 托盘：加速期间关闭主窗口**不退出**，只是把窗口缩到通知区（见 OnFormClosing）；
             // 真正退出的路径只有一条——**先点「停止加速」再关窗口**（那时 IsRunning 为假，走正常关闭），
             // 所以这里不需要"退出"菜单项，只要能把窗口叫回来。
@@ -271,8 +273,24 @@ namespace FlyDisk
         private void ApplyTitleFont()
         {
             FontFamily family = EmbeddedFont.Family;
-            labelTitle.Font = new Font(family, 26.25F, FontStyle.Bold, GraphicsUnit.Point, 254);
+            labelTitle.Font = new Font(family, 27F, FontStyle.Regular, GraphicsUnit.Point, 254);
             labelSubtitle.Font = new Font(family, 12F, FontStyle.Regular, GraphicsUnit.Point, 254);
+        }
+
+        /// <summary>顶栏按钮统一加大内边距；子菜单同样处理。字体在 Designer 里设成 10.5pt。</summary>
+        private void StyleMenuItems()
+        {
+            foreach (ToolStripItem item in menuStrip1.Items)
+            {
+                item.Padding = new Padding(8, 4, 8, 4);
+                if (item is ToolStripMenuItem menuItem)
+                {
+                    foreach (ToolStripItem child in menuItem.DropDownItems)
+                    {
+                        child.Padding = new Padding(8, 3, 8, 3);
+                    }
+                }
+            }
         }
 
         #region 菜单
@@ -2605,22 +2623,9 @@ namespace FlyDisk
             : Locale.T("stop.ledger.clean");
 
         /// <summary>
-        /// 副标题左边缘 = 标题的水平中线。
+        /// 副标题三态：本地加速、远程配对中、远程服务端 / 客户端（远程形态下按角色区分）。
         ///
-        /// **写成常量、不实时读 `ClientSize.Width / 2`**：主窗口是 `FixedSingle` + 不可最大化 ⇒ 宽度恒定；
-        /// 而最小化/恢复的**那一瞬** `ClientSize` 会短暂给出怪值，读到它就会把副标题甩到一边再弹回来
-        /// （实测到的跳动）。
-        /// 值 = Designer 的 `ClientSize.Width` 584 / 2 —— 改窗口宽度时这里和 Designer 一起改。
-        /// </summary>
-        private const int SubtitleLeft = 292;
-
-        /// <summary>
-        /// 副标题三态（见 后续待办.md 第一节的主界面表与"副标题三态的依据"）：
-        /// 本地加速维持现状；**配对后**（连接层已建立、还没启动加速）统一叫"远程加速器"、**不区分端**；
-        /// 只有**真正开始服务**之后才按角色分成"远程服务端 / 远程客户端"。
-        ///
-        /// **位置：左边缘固定贴在标题的水平中线上**（见 <see cref="SubtitleLeft"/>）——副标题**刻意偏右、
-        /// 不居中**，那个"——"由此正好从标题正中接出去。
+        /// 主标题保留在上方居中；副标题横向铺满窗体宽度并居中。
         /// </summary>
         private void SetSubtitle(string text)
         {
@@ -2630,13 +2635,11 @@ namespace FlyDisk
             labelSubtitle.Text = text;
         }
 
-        /// <summary>
-        /// 把副标题摆到该在的位置。**只在真的不在那儿时才写**——位置是个常量，正常情况下这句永远不成立，
-        /// 于是每秒调它也不会碰控件一下（也就不会有"最小化恢复时位置跳一下"）。
-        /// </summary>
+        /// <summary>把副标题横向铺满并居中；只在真的变化时才碰控件，避免最小化恢复时跳动。</summary>
         private void PlaceSubtitle()
         {
-            if (labelSubtitle.Left != SubtitleLeft) labelSubtitle.Left = SubtitleLeft;
+            if (labelSubtitle.Left != 0) labelSubtitle.Left = 0;
+            if (labelSubtitle.Width != ClientSize.Width) labelSubtitle.Width = ClientSize.Width;
         }
 
         /// <summary>
@@ -2799,8 +2802,7 @@ namespace FlyDisk
                 // 用同步 Invoke 会让登录线程等 UI 线程、UI 线程等登录应答 —— 双向死锁，
                 // 直到发起端内部登录超时（rc=0xEFFF0012）才解开（现象：卡很久 + 看不到盘）。
                 try { txtLog.BeginInvoke(new Action<string>(Log), message); }
-                catch (InvalidOperationException) { /* 窗口正在关闭 */ }
-                catch (ObjectDisposedException) { /* 窗口已销毁 */ }
+                catch (InvalidOperationException) { /* 窗口正在关闭或已销毁（ObjectDisposedException 派生自它） */ }
                 return;
             }
             if (txtLog.IsDisposed) return;
