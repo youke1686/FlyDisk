@@ -108,18 +108,15 @@ namespace FlyDisk
 
             // 兜底：本程序占着用户的整块盘（脱机 + 独占），一旦有未捕获异常带着进程死掉，
             // 那块盘就留在"看不见"的状态里。所以要把异常留痕并明确告知恢复路径，而不是静默退出。
-            // **必须在 UIThemeHelper.Initialize() 之前**：WinForms 规定线程上一旦创建过窗口句柄，
-            // 就不能再改异常模式；而 UIThemeHelper 的全局字体/AntdUI 初始化在部分机器上会提前建出
-            // 窗口句柄（2026-12-17 实测本机必现，导致 SetUnhandledExceptionMode 在启动阶段抛异常）。
+            // **必须在任何窗体/控件创建之前**：WinForms 规定线程上一旦创建过窗口句柄，
+            // 就不能再改异常模式（见 cf67dc0）。
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (s, e) => ReportCrash(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => ReportCrash(e.ExceptionObject as Exception);
 
-            // AntdUI 美化副本的全局外观：默认字体 + AntdUI 深浅色 / 字体。
-            // **必须在任何窗体/控件创建之前**（WarningForm 也在后面才建）。
-            // 注意：这里只走 AntdUI.Config.IsDark，不调用 Application.SetColorMode，
-            // 否则原生控件颜色会和 AntdUI 主题打架（见 UIThemeHelper.cs）。
-            UIThemeHelper.Initialize();
+            // 主题：**必须在任何窗体构造之前**定下初始调色板，否则第一个窗体拿到的是默认浅色。
+            // 深浅色只在启动时读一次系统设置，运行中不跟随（见 深色主题.md）。
+            ThemeManager.Initialize();
 
             // 启动版权/授权声明（GPL 建议交互式程序启动时给出提示；本程序不弹窗，改为写诊断日志，
             // 见 THIRD-PARTY-NOTICES.md 第六节）。放在最前，保证每次运行开头都有一份、且不依赖后续初始化是否成功。
@@ -163,18 +160,8 @@ namespace FlyDisk
             }
             Locale.SetLanguage(config.Language);
 
-            // 外观模式（system/light/dark）：配置读出来后、任何窗体构造之前生效。
-            // 旧配置没有字段 ⇒ system；未知值归一化后写回。
-            string themeMode = ThemeManager.NormalizeThemeMode(config.ThemeMode);
-            if (!string.Equals(config.ThemeMode, themeMode, StringComparison.Ordinal))
-            {
-                config.ThemeMode = themeMode;
-                ConfigService.Save(config, out _);
-            }
-            UIThemeHelper.ApplyThemeMode(themeMode);
-
             // 桌面快捷方式图标：用户在**自己桌面**放了指向本 exe 的快捷方式时，把图标换成当前主题那枚
-            // （没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 ApplyThemeMode 之后。
+            // （没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 Initialize 之后。
             ShortcutIcon.Update();
 
             // 出厂重置必须让用户看见：不能静默把配置 / 状态清掉
@@ -245,44 +232,9 @@ namespace FlyDisk
 
             // 崩溃 / 强杀残留：上次进程被杀时，iSCSI 会话与发现门户还留在系统里。启动期幂等清理一次
             // （服务没在跑时内部直接跳过；任何失败都只记日志、不拦启动）。
-            // 先把启动遮罩完整画出来，再构造主窗体：避免用户看到 Form1 的控件一块一块刷新。
-            using var splash = new SplashForm();
-            splash.SetStatus(Locale.T("splash.starting"));
-            splash.Show();
-            Application.DoEvents();
-
             IscsiInitiator.CleanupStale(config.TargetIqn, config.ListenAddress, config.ListenPort);
-            splash.SetStatus(Locale.T("splash.loading"));
 
-            var main = new Form1 { Opacity = 0 };
-            main.Shown += (s, e) =>
-            {
-                // 先强制处理一次首帧，再开始淡入；遮罩仍然盖在上面，用户看不到半成品。
-                try { main.Update(); } catch { /* 首帧失败不阻塞启动 */ }
-                // 给主窗体首帧留 220ms，再用 200ms 交叉淡入；都由同一个动画时钟按真实时间驱动。
-                DateTime shownAt = DateTime.UtcNow;
-                IDisposable? fade = null;
-                fade = UiAnimationClock.Shared.Subscribe(dt =>
-                {
-                    if (splash.IsDisposed)
-                    {
-                        fade?.Dispose();
-                        return false;
-                    }
-                    double elapsedMs = (DateTime.UtcNow - shownAt).TotalMilliseconds;
-                    double progress = Math.Clamp((elapsedMs - 220d) / 200d, 0d, 1d);
-                    main.Opacity = progress;
-                    splash.Opacity = 1d - progress;   // 交叉淡出，避免主窗体在遮罩周围先露一半
-                    if (progress < 1d) return true;
-                    fade?.Dispose();
-                    if (!splash.IsDisposed) splash.Close();
-                    main.Activate();
-                    return false;
-                });
-            };
-            main.FormClosed += (s, e) => { if (!splash.IsDisposed) splash.Close(); };
-
-            Application.Run(main);
+            Application.Run(new Form1());
         }
 
         private static void ReportCrash(Exception? ex)

@@ -172,18 +172,6 @@ namespace FlyDisk.Models
         public string Language { get; set; } = string.Empty;
 
         /// <summary>
-        /// 主页底部是否显示「机械硬盘小知识」滚动提示（需求 5；默认开）。
-        /// 关掉后那一块整体隐藏，也不再计时切换（见 <see cref="FlyDisk.TriviaRotation"/>）。
-        /// </summary>
-        public bool ShowTrivia { get; set; } = true;
-
-        /// <summary>
-        /// 外观模式：`system`（跟随系统，默认）/ `light`（浅色）/ `dark`（深色）。
-        /// 启动时读取；设置页修改后立即生效并写回。旧配置没有这个字段 ⇒ system。
-        /// </summary>
-        public string ThemeMode { get; set; } = ThemeManager.ThemeModeSystem;
-
-        /// <summary>
         /// 停止加速成功后是否**对所有盘**自动联机（需求 2，默认关）。
         /// 关 = 现状：只有未使用 L2 的盘自动联机，用了 L2 的盘保持脱机（跨重启账本才敢采信）；
         /// 开 = 连用 L2 的盘也联机，代价是下次加速时这份缓存会被判过期、要先校验（界面会红字警告）。
@@ -254,14 +242,14 @@ namespace FlyDisk.Models
         // ===== L1 内存缓存 =====
 
         /// <summary>是否启用内存缓存（关闭后仅透传）</summary>
-        // 2026-12-17 采用 L1 方案 A：默认关闭 L1 读缓存（仍保留 RAM 写回缓冲 / 写回日志 / L2）。
-        public bool EnableMemoryCache { get; set; } = false;
+        // 2026-12-19 减法版：恢复默认开启（此前 fork 的 L1 方案 A 曾默认关闭）。
+        public bool EnableMemoryCache { get; set; } = true;
 
         /// <summary>
         /// 是否允许启动后预热：把 L2 中访问频次 ≥2 的块读回 L1（**默认不读源盘**）。
         /// 只有极速模式的盘会真正启用；安全模式始终不预热。独立于 L2 开关。
         /// </summary>
-        // L1 默认关闭后预热不再默认开启；用户手动启用 L1 + 预热时才生效。
+        // 减法版强制安全模式 ⇒ 预热实际不会运行（配置字段保留，供将来恢复极速档时使用）。
         public bool EnablePreheat { get; set; } = false;
 
         /// <summary>预热开始前的延迟（秒）：避开登录/启动高峰。0 = 立即开始。</summary>

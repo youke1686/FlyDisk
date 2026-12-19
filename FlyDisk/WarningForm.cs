@@ -29,68 +29,46 @@ namespace FlyDisk
     /// 「不同意，退出」/ Esc / Alt+F4 一律直接退出进程。同意后由调用方写入
     /// <c>DiskConfig.WarningAccepted</c>，之后不再显示。
     /// </summary>
-    public sealed class WarningForm : AntdUI.Window
+    public sealed class WarningForm : ThemedForm
     {
-        private readonly AntdUI.PageHeader _header = new();
-        private readonly AntdUI.Input _body = new();
-        private readonly AntdUI.Button _agree = new();
-        private readonly AntdUI.Button _decline = new();
+        private readonly RichTextBox _body = new();
+        private readonly Button _agree = new();
+        private readonly Button _decline = new();
 
         public WarningForm()
         {
             Text = Locale.T("warn.title");
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            FormBorderStyle = FormBorderStyle.None;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false;
             MaximizeBox = false;
+            // 不给右上角关闭按钮：把选择收敛成下面两个按钮（Esc 仍等于「不同意」）。
+            ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(600, 470);
+            ClientSize = new Size(560, 400);
             ShowInTaskbar = true;
-            Icon = AppIcon.Current;
 
-            _header.Dock = DockStyle.Top;
-            _header.Height = 54;
-            _header.Text = Text;
-            _header.ShowButton = false;   // 把选择收敛到下面两个按钮；Esc = 不同意
-            _header.ShowIcon = true;
-            _header.DragMove = true;
-            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
-
-            _body.Location = new Point(18, 70);
-            _body.Size = new Size(564, 300);
-            _body.Multiline = true;
+            _body.Location = new Point(16, 16);
+            _body.Size = new Size(528, 320);
             _body.ReadOnly = true;
-            _body.AutoScroll = true;
+            _body.BorderStyle = BorderStyle.None;
+            _body.ScrollBars = RichTextBoxScrollBars.Vertical;
             _body.WordWrap = true;
             _body.TabStop = false;
-            _body.Tag = "ui:detail";
             _body.Text = Locale.T("warn.body");
 
             _agree.Text = Locale.T("warn.agree");
-            _agree.Location = new Point(330, 414);
-            _agree.Size = new Size(124, 40);
-            _agree.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _agree.Location = new Point(330, 352);
+            _agree.Size = new Size(110, 30);
             _agree.DialogResult = DialogResult.OK;
-            _agree.Type = AntdUI.TTypeMini.Primary;
 
             _decline.Text = Locale.T("warn.decline");
-            _decline.Location = new Point(462, 414);
-            _decline.Size = new Size(120, 40);
-            _decline.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _decline.Location = new Point(446, 352);
+            _decline.Size = new Size(98, 30);
             _decline.DialogResult = DialogResult.Cancel;
 
-            Controls.AddRange(new Control[] { _body, _agree, _decline, _header });
+            Controls.AddRange(new Control[] { _body, _agree, _decline });
             AcceptButton = _agree;
             CancelButton = _decline;
-            UIThemeHelper.ApplyDpiScale(this);
-        }
-
-        protected override void OnLoad(EventArgs e)
-        {
-            base.OnLoad(e);
-            ThemeManager.Apply(this);
-            UIThemeHelper.Apply(this);
         }
     }
 }

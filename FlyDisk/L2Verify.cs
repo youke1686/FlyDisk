@@ -1,4 +1,4 @@
-// Copyright (C) 2026 youke1686 (https://github.com/youke1686)
+﻿// Copyright (C) 2026 youke1686 (https://github.com/youke1686)
 //
 // This file is part of FlyDisk.
 //
@@ -1051,15 +1051,14 @@ namespace FlyDisk
     /// 控件全部用代码构建（不配 designer/resx）——整个校验/修复功能只占这一个文件，`Form1` 只挂一个菜单入口。
     /// 设计定稿见 `后续待办.md` 第二节「L2 校验 / 修复：施工级定稿」。
     /// </summary>
-    public sealed class L2VerifyForm : AntdUI.Window, ILocalizable
+    public sealed class L2VerifyForm : ThemedForm, ILocalizable
     {
         private readonly DiskConfig _config;
-        private readonly AntdUI.PageHeader _header = new();
-        private readonly AntdUI.Label _lblInfo = new();
-        private readonly AntdUI.Progress _bar = new();
-        private readonly AntdUI.Label _lblCount = new();
-        private readonly AntdUI.Button _btnPrimary = new();
-        private readonly AntdUI.Button _btnClose = new();
+        private readonly Label _lblInfo = new();
+        private readonly ProgressBar _bar = new();
+        private readonly Label _lblCount = new();
+        private readonly Button _btnPrimary = new();
+        private readonly Button _btnClose = new();
         private readonly Action<Engine.L2VerifyProgress> _onProgress;
 
         private Engine.L2Verifier? _verifier;
@@ -1111,7 +1110,6 @@ namespace FlyDisk
         public void ApplyDynamicText()
         {
             Text = Locale.T("l2v.title");
-            _header.Text = Text;
             _lblInfo.Text = BuildInfoText(_actionKey);
             UpdateButtons();
         }
@@ -1123,52 +1121,39 @@ namespace FlyDisk
             _onProgress = OnProgress;
 
             Text = Locale.T("l2v.title");
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(520, 260);   // 底部按钮留出 30 逻辑像素，125% 下不会再贴边
-            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = new Size(470, 170);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             CancelButton = _btnClose;
-            Icon = AppIcon.Current;
-
-            _header.Dock = DockStyle.Top;
-            _header.Height = 54;
-            _header.Text = Text;
-            _header.ShowButton = false;   // 校验期间不允许从标题栏关闭
-            _header.ShowIcon = true;
-            _header.DragMove = true;
-            try { _header.Icon = AppIcon.Current.ToBitmap(); } catch { /* 图标失败不影响 */ }
 
             _lblInfo.AutoSize = false;
-            _lblInfo.Location = new Point(14, 66);
-            _lblInfo.Size = new Size(492, 44);
-            _lblInfo.Tag = "ui:secondary";
+            _lblInfo.Location = new Point(12, 10);
+            _lblInfo.Size = new Size(446, 34);
             _lblInfo.Text = BuildInfoText(_actionKey);
 
-            _bar.Location = new Point(14, 116);
-            _bar.Size = new Size(492, 12);
-            _bar.Fill = ThemeManager.Palette.Accent;
-            _bar.Back = ThemeManager.Palette.Border;
-            _bar.Radius = 6;
-            _bar.Loading = true;   // 初始：枚举账本 / 打开会话阶段
+            _bar.Location = new Point(12, 48);
+            _bar.Size = new Size(446, 18);
+            _bar.Maximum = 1000;
+            _bar.Style = ProgressBarStyle.Marquee;
 
             _lblCount.AutoSize = false;
-            _lblCount.Location = new Point(14, 136);
-            _lblCount.Size = new Size(492, 46);
-            _lblCount.Tag = "ui:secondary";
+            _lblCount.Location = new Point(12, 74);
+            _lblCount.Size = new Size(446, 48);
             _lblCount.Text = Locale.T("l2v.preparing");
 
-            _btnPrimary.Location = new Point(262, 190);
-            _btnPrimary.Size = new Size(120, 40);
+            _btnPrimary.Location = new Point(236, 130);
+            _btnPrimary.Size = new Size(110, 28);
             _btnPrimary.Text = Locale.T("common.cancel");
+            _btnPrimary.UseVisualStyleBackColor = true;
             _btnPrimary.Click += BtnPrimary_Click;
 
-            _btnClose.Location = new Point(394, 190);
-            _btnClose.Size = new Size(112, 40);
+            _btnClose.Location = new Point(348, 130);
+            _btnClose.Size = new Size(110, 28);
             _btnClose.Text = Locale.T("common.close");
+            _btnClose.UseVisualStyleBackColor = true;
             _btnClose.Visible = false;
             _btnClose.Click += (s, e) => Close();
 
@@ -1177,18 +1162,9 @@ namespace FlyDisk
             Controls.Add(_lblCount);
             Controls.Add(_btnPrimary);
             Controls.Add(_btnClose);
-            Controls.Add(_header);
-            UIThemeHelper.ApplyDpiScale(this);
 
             // 静态文本登记（关掉「关闭」不随状态变）；说明行与主按钮随状态走 ApplyDynamicText
             Bind("common.close", _btnClose);
-        }
-
-        protected override void OnLoad(EventArgs e)
-        {
-            base.OnLoad(e);
-            ThemeManager.Apply(this);
-            UIThemeHelper.Apply(this);
         }
 
         /// <summary>说明行：把"这次在干什么、盘什么状态、会写哪里"一次讲清（不弹任何确认框）</summary>
@@ -1245,7 +1221,7 @@ namespace FlyDisk
             _actionKey = "l2v.action.verify";
             _lblInfo.Text = BuildInfoText(_actionKey);
             _lblCount.Text = Locale.T("l2v.loadingLedger");
-            _bar.Loading = true;
+            _bar.Style = ProgressBarStyle.Marquee;
             UpdateButtons();
 
             CancellationTokenSource cts = new();
@@ -1275,7 +1251,7 @@ namespace FlyDisk
             _actionKey = "l2v.action.repair";
             _lblInfo.Text = BuildInfoText(_actionKey);
             _lblCount.Text = Locale.T("l2v.writingBack");
-            _bar.Loading = true;
+            _bar.Style = ProgressBarStyle.Marquee;
             UpdateButtons();
 
             CancellationTokenSource cts = new();
@@ -1345,8 +1321,8 @@ namespace FlyDisk
             _busy = false;
             _verify = null;
             _repairedCleanly = false;
-            _bar.Loading = false;
-            _bar.Value = 0f;
+            _bar.Style = ProgressBarStyle.Continuous;
+            _bar.Value = 0;
             _lblCount.Text = Locale.T("l2v.failed", message);
 
             Engine.LogService.DebugFile($"L2校验/修复失败：{message}");
@@ -1396,8 +1372,12 @@ namespace FlyDisk
             if (IsDisposed) return;
             if (progress.Total <= 0) return;
 
-            _bar.Loading = false;
-            _bar.Value = Math.Clamp((float)progress.Processed / progress.Total, 0f, 1f);
+            if (_bar.Style != ProgressBarStyle.Continuous)
+            {
+                _bar.Style = ProgressBarStyle.Continuous;
+                _bar.Maximum = 1000;
+            }
+            _bar.Value = (int)Math.Clamp(progress.Processed * 1000 / progress.Total, 0, 1000);
 
             string phase = Locale.T(progress.Phase == Engine.L2VerifyPhase.Writeback
                 ? "l2v.phase.writeback"

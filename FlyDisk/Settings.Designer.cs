@@ -14,24 +14,20 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with FlyDisk.  If not, see <https://www.gnu.org/licenses/>.
-//
-// 2026-12-10 AntdUI 美化（设置页，第二批）：
-//   - 去掉页面顶部标题/按钮：校验 L2 移到下方「帮助文档」和「确定并保存」之间；
-//   - L1 上限的数值框紧贴标签，右侧「按水位」复选框加宽，不再被挤掉；
-//   - 界面区两个复选框统一成"大勾选框 + 可换行文案"的两行布局；
-//   - 新增「外观」下拉（跟随系统/浅色/深色）；
-//   - 所有按钮/输入框/卡片统一 12px 圆角（由 UIThemeHelper 统一设置）。
-
-using System;
-using System.Drawing;
-using System.Windows.Forms;
 
 namespace FlyDisk
 {
     partial class Settings
     {
+        /// <summary>
+        /// Required designer variable.
+        /// </summary>
         private System.ComponentModel.IContainer components = null;
 
+        /// <summary>
+        /// Clean up any resources being used.
+        /// </summary>
+        /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
             if (disposing && (components != null))
@@ -43,494 +39,448 @@ namespace FlyDisk
 
         #region Windows Form Designer generated code
 
+        /// <summary>
+        /// Required method for Designer support - do not modify
+        /// the contents of this method with the code editor.
+        /// </summary>
         private void InitializeComponent()
         {
-            chkEnableCache = new RoundedCheckbox();
-            lblBasicHeader = new AntdUI.Label();
-            lblAdvancedHeader = new AntdUI.Label();
-            lblEviction = new AntdUI.Label();
-            trackEviction = new AntdUI.Slider();
-            lblStop = new AntdUI.Label();
-            trackStop = new AntdUI.Slider();
-            btnSave = new AntdUI.Button();
-            btnDocs = new AntdUI.Button();
-            btnVerifyL2 = new AntdUI.Button();
-            cardUi = new UiCard();
-            chkShowTrivia = new RoundedCheckbox();
-            chkAutoStart = new RoundedCheckbox();
-            lblTheme = new AntdUI.Label();
-            comboTheme = new AntdUI.Select();
-            lblEvictionVal = new AntdUI.Label();
-            lblStopVal = new AntdUI.Label();
-            lblL1Max = new AntdUI.Label();
-            numL1Max = new AntdUI.InputNumber();
-            chkL1NoCap = new RoundedCheckbox();
-            cardCache = new UiCard();
-            cardSsd = new UiCard();
-            lblL2Summary = new AntdUI.Label();
-            btnL2Manage = new AntdUI.Button();
-            btnModeManage = new AntdUI.Button();
-            chkPreheat = new RoundedCheckbox();
-            lblMemEstimate = new AntdUI.Label();
-            cardDisk = new UiCard();
-            label2 = new AntdUI.Label();
-            txtListenAddress = new AntdUI.Input();
-            lblListenPort = new AntdUI.Label();
-            numListenPort = new AntdUI.InputNumber();
-            chkAutoIscsiLogin = new RoundedCheckbox();
-            cardAdvancedL1 = new UiCard();
-            lblEvictionWindow = new AntdUI.Label();
-            numEvictionWindow = new AntdUI.InputNumber();
-            lblEvictionGrace = new AntdUI.Label();
-            numEvictionGrace = new AntdUI.InputNumber();
-            lblEvictionBatch = new AntdUI.Label();
-            numEvictionBatch = new AntdUI.InputNumber();
-            cardAdvancedL2 = new UiCard();
-            lblSsdConservative = new AntdUI.Label();
-            trackSsdConservative = new AntdUI.Slider();
-            lblSsdConservativeVal = new AntdUI.Label();
-            lblGhostFraction = new AntdUI.Label();
-            numGhostFraction = new AntdUI.InputNumber();
-            cardCache.SuspendLayout();
-            cardSsd.SuspendLayout();
-            cardUi.SuspendLayout();
-            cardDisk.SuspendLayout();
-            cardAdvancedL1.SuspendLayout();
-            cardAdvancedL2.SuspendLayout();
+            chkEnableCache = new CheckBox();
+            lblBasicHeader = new Label();
+            lblAdvancedHeader = new Label();
+            lblEviction = new Label();
+            trackEviction = new TrackBar();
+            lblStop = new Label();
+            trackStop = new TrackBar();
+            btnSave = new Button();
+            btnDocs = new Button();
+            lblEvictionVal = new Label();
+            lblStopVal = new Label();
+            lblL1Max = new Label();
+            numL1Max = new NumericUpDown();
+            chkL1NoCap = new CheckBox();
+            groupBoxCache = new GroupBox();
+            groupBoxSsd = new GroupBox();
+            lblL2Summary = new Label();
+            btnL2Manage = new Button();
+            lblMemEstimate = new Label();
+            groupBoxDisk = new GroupBox();
+            label2 = new Label();
+            txtListenAddress = new TextBox();
+            lblListenPort = new Label();
+            numListenPort = new NumericUpDown();
+            chkAutoIscsiLogin = new CheckBox();
+            groupBoxAdvancedL1 = new GroupBox();
+            lblEvictionWindow = new Label();
+            numEvictionWindow = new NumericUpDown();
+            lblEvictionGrace = new Label();
+            numEvictionGrace = new NumericUpDown();
+            lblEvictionBatch = new Label();
+            numEvictionBatch = new NumericUpDown();
+            groupBoxAdvancedL2 = new GroupBox();
+            lblSsdConservative = new Label();
+            trackSsdConservative = new TrackBar();
+            lblSsdConservativeVal = new Label();
+            lblGhostFraction = new Label();
+            numGhostFraction = new NumericUpDown();
+            ((System.ComponentModel.ISupportInitialize)trackEviction).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)trackStop).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numL1Max).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numListenPort).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionWindow).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionGrace).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionBatch).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)trackSsdConservative).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numGhostFraction).BeginInit();
+            groupBoxCache.SuspendLayout();
+            groupBoxSsd.SuspendLayout();
+            groupBoxDisk.SuspendLayout();
+            groupBoxAdvancedL1.SuspendLayout();
+            groupBoxAdvancedL2.SuspendLayout();
             SuspendLayout();
             // 
-            // lblBasicHeader / lblAdvancedHeader
+            // 基础（左栏）
             // 
-            lblBasicHeader.AutoSize = false;
-            lblBasicHeader.Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold, GraphicsUnit.Point, 134);
+            // lblBasicHeader
+            lblBasicHeader.AutoSize = true;
+            lblBasicHeader.Font = new Font(lblBasicHeader.Font, FontStyle.Bold);
             lblBasicHeader.Location = new Point(20, 2);
             lblBasicHeader.Name = "lblBasicHeader";
-            lblBasicHeader.Size = new Size(220, 28);
+            lblBasicHeader.Size = new Size(35, 17);
             lblBasicHeader.TabIndex = 0;
-            lblBasicHeader.Tag = "ui:section";
             lblBasicHeader.Text = "基础";
-            lblBasicHeader.TextAlign = ContentAlignment.MiddleLeft;
-            lblAdvancedHeader.AutoSize = false;
-            lblAdvancedHeader.Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold, GraphicsUnit.Point, 134);
-            lblAdvancedHeader.Location = new Point(460, 2);
+            // 
+            // lblAdvancedHeader
+            lblAdvancedHeader.AutoSize = true;
+            lblAdvancedHeader.Font = new Font(lblAdvancedHeader.Font, FontStyle.Bold);
+            lblAdvancedHeader.Location = new Point(440, 2);
             lblAdvancedHeader.Name = "lblAdvancedHeader";
-            lblAdvancedHeader.Size = new Size(220, 28);
+            lblAdvancedHeader.Size = new Size(35, 17);
             lblAdvancedHeader.TabIndex = 1;
-            lblAdvancedHeader.Tag = "ui:section";
             lblAdvancedHeader.Text = "高级";
-            lblAdvancedHeader.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            // cardCache（内存缓存 L1）
-            // 
-            cardCache.Controls.Add(chkEnableCache);
-            cardCache.Controls.Add(lblEviction);
-            cardCache.Controls.Add(lblEvictionVal);
-            cardCache.Controls.Add(trackEviction);
-            cardCache.Controls.Add(lblStop);
-            cardCache.Controls.Add(lblStopVal);
-            cardCache.Controls.Add(trackStop);
-            cardCache.Controls.Add(lblL1Max);
-            cardCache.Controls.Add(numL1Max);
-            cardCache.Controls.Add(chkL1NoCap);
-            cardCache.Location = new Point(20, 30);
-            cardCache.Name = "cardCache";
-            cardCache.Size = new Size(420, 236);
-            cardCache.TabIndex = 0;
-            cardCache.Tag = "ui:card";
-            cardCache.Text = "内存缓存（L1）";
-            // 
-            chkEnableCache.AutoSize = false;
-            chkEnableCache.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            chkEnableCache.Location = new Point(18, 40);
+            // chkEnableCache
+            chkEnableCache.AutoSize = true;
+            chkEnableCache.Location = new Point(20, 30);
             chkEnableCache.Name = "chkEnableCache";
-            chkEnableCache.Size = new Size(260, 34);
+            chkEnableCache.Size = new Size(99, 21);
             chkEnableCache.TabIndex = 0;
             chkEnableCache.Text = "启用内存缓存";
-            chkEnableCache.CheckedChanged += (s, e) => chkCacheToggle_CheckedChanged(s, EventArgs.Empty);
+            chkEnableCache.UseVisualStyleBackColor = true;
+            chkEnableCache.CheckedChanged += chkCacheToggle_CheckedChanged;
             // 
-            lblEviction.AutoSize = false;
-            lblEviction.Location = new Point(18, 74);
+            // lblEviction
+            lblEviction.AutoSize = true;
+            lblEviction.Location = new Point(20, 65);
             lblEviction.Name = "lblEviction";
-            lblEviction.Size = new Size(300, 24);
+            lblEviction.Size = new Size(119, 17);
             lblEviction.TabIndex = 1;
             lblEviction.Text = "开始淘汰阈值 (内存):";
-            lblEviction.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            trackEviction.Location = new Point(18, 96);
+            // trackEviction
+            trackEviction.Location = new Point(20, 90);
+            trackEviction.Maximum = 100;
             trackEviction.Name = "trackEviction";
-            trackEviction.Size = new Size(320, 38);
+            trackEviction.Size = new Size(300, 45);
             trackEviction.TabIndex = 2;
-            trackEviction.MaxValue = 100;
-            trackEviction.MinValue = 0;
+            trackEviction.TickFrequency = 5;
             trackEviction.Value = 80;
-            trackEviction.Dots = true;
-            trackEviction.ValueChanged += (s, e) => trackEviction_Scroll(s, EventArgs.Empty);
+            trackEviction.Scroll += trackEviction_Scroll;
             // 
-            lblEvictionVal.AutoSize = false;
-            lblEvictionVal.Font = new Font("Consolas", 12F, FontStyle.Bold, GraphicsUnit.Point, 134);
-            lblEvictionVal.Location = new Point(346, 96);
+            // lblEvictionVal
+            lblEvictionVal.AutoSize = true;
+            lblEvictionVal.Location = new Point(325, 90);
             lblEvictionVal.Name = "lblEvictionVal";
-            lblEvictionVal.Size = new Size(58, 38);
+            lblEvictionVal.Size = new Size(32, 17);
             lblEvictionVal.TabIndex = 3;
             lblEvictionVal.Text = "80%";
-            lblEvictionVal.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            lblStop.AutoSize = false;
-            lblStop.Location = new Point(18, 136);
+            // lblStop
+            lblStop.AutoSize = true;
+            lblStop.Location = new Point(20, 145);
             lblStop.Name = "lblStop";
-            lblStop.Size = new Size(300, 24);
+            lblStop.Size = new Size(119, 17);
             lblStop.TabIndex = 4;
             lblStop.Text = "停止缓存阈值 (内存):";
-            lblStop.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            trackStop.Location = new Point(18, 158);
+            // trackStop
+            trackStop.Location = new Point(20, 170);
+            trackStop.Maximum = 100;
             trackStop.Name = "trackStop";
-            trackStop.Size = new Size(320, 38);
+            trackStop.Size = new Size(300, 45);
             trackStop.TabIndex = 5;
-            trackStop.MaxValue = 100;
-            trackStop.MinValue = 0;
+            trackStop.TickFrequency = 5;
             trackStop.Value = 90;
-            trackStop.Dots = true;
-            trackStop.ValueChanged += (s, e) => trackStop_Scroll(s, EventArgs.Empty);
+            trackStop.Scroll += trackStop_Scroll;
             // 
-            lblStopVal.AutoSize = false;
-            lblStopVal.Font = new Font("Consolas", 12F, FontStyle.Bold, GraphicsUnit.Point, 134);
-            lblStopVal.Location = new Point(346, 158);
+            // lblStopVal
+            lblStopVal.AutoSize = true;
+            lblStopVal.Location = new Point(325, 170);
             lblStopVal.Name = "lblStopVal";
-            lblStopVal.Size = new Size(58, 38);
+            lblStopVal.Size = new Size(32, 17);
             lblStopVal.TabIndex = 6;
             lblStopVal.Text = "90%";
-            lblStopVal.TextAlign = ContentAlignment.MiddleLeft;
-            // 
-            lblL1Max.AutoSize = false;
-            lblL1Max.Location = new Point(18, 200);
+            //
+            // lblL1Max
+            //
+            lblL1Max.AutoSize = true;
+            lblL1Max.Location = new Point(20, 222);
             lblL1Max.Name = "lblL1Max";
-            lblL1Max.Size = new Size(112, 30);
+            lblL1Max.Size = new Size(106, 17);
             lblL1Max.TabIndex = 7;
             lblL1Max.Text = "L1 上限 (GiB):";
-            lblL1Max.TextAlign = ContentAlignment.MiddleLeft;
-            // 
+            //
+            // numL1Max
+            //
             numL1Max.DecimalPlaces = 1;
             numL1Max.Increment = new decimal(new int[] { 1, 0, 0, 0 });
-            numL1Max.Location = new Point(132, 196);
+            numL1Max.Location = new Point(150, 219);
             numL1Max.Maximum = new decimal(new int[] { 1024, 0, 0, 0 });
             numL1Max.Minimum = new decimal(new int[] { 0, 0, 0, 0 });
             numL1Max.Name = "numL1Max";
-            numL1Max.Size = new Size(100, 38);
+            numL1Max.Size = new Size(90, 23);
             numL1Max.TabIndex = 8;
             numL1Max.Value = new decimal(new int[] { 0, 0, 0, 0 });
-            numL1Max.ValueChanged += (s, e) => numL1Max_ValueChanged(s, EventArgs.Empty);
-            // 
-            chkL1NoCap.AutoSize = false;
-            chkL1NoCap.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            chkL1NoCap.Location = new Point(242, 199);
+            numL1Max.ValueChanged += numL1Max_ValueChanged;
+            //
+            // chkL1NoCap
+            //
+            chkL1NoCap.AutoSize = true;
+            chkL1NoCap.Location = new Point(250, 220);
             chkL1NoCap.Name = "chkL1NoCap";
-            chkL1NoCap.Size = new Size(164, 32);
+            chkL1NoCap.Size = new Size(110, 21);
             chkL1NoCap.TabIndex = 9;
             chkL1NoCap.Text = "按水位（不限）";
-            chkL1NoCap.CheckedChanged += (s, e) => chkL1NoCap_CheckedChanged(s, EventArgs.Empty);
+            chkL1NoCap.UseVisualStyleBackColor = true;
+            chkL1NoCap.CheckedChanged += chkL1NoCap_CheckedChanged;
             // 
-            // cardSsd（SSD 二级缓存 L2）
+            // groupBoxCache
+            groupBoxCache.Controls.Add(chkEnableCache);
+            groupBoxCache.Controls.Add(lblEviction);
+            groupBoxCache.Controls.Add(lblEvictionVal);
+            groupBoxCache.Controls.Add(trackEviction);
+            groupBoxCache.Controls.Add(lblStop);
+            groupBoxCache.Controls.Add(lblStopVal);
+            groupBoxCache.Controls.Add(trackStop);
+            groupBoxCache.Controls.Add(lblL1Max);
+            groupBoxCache.Controls.Add(numL1Max);
+            groupBoxCache.Controls.Add(chkL1NoCap);
+            groupBoxCache.Location = new Point(20, 20);
+            groupBoxCache.Name = "groupBoxCache";
+            groupBoxCache.Size = new Size(400, 255);
+            groupBoxCache.TabIndex = 0;
+            groupBoxCache.TabStop = false;
+            groupBoxCache.Text = "内存缓存（L1）";
             // 
-            cardSsd.Controls.Add(lblL2Summary);
-            cardSsd.Controls.Add(btnL2Manage);
-            cardSsd.Controls.Add(btnModeManage);
-            cardSsd.Controls.Add(chkPreheat);
-            cardSsd.Location = new Point(20, 274);
-            cardSsd.Name = "cardSsd";
-            cardSsd.Size = new Size(420, 150);
-            cardSsd.TabIndex = 1;
-            cardSsd.Tag = "ui:card";
-            cardSsd.Text = "SSD 二级缓存（L2，每盘独立配置）";
+            // groupBoxSsd
+            groupBoxSsd.Controls.Add(lblL2Summary);
+            groupBoxSsd.Controls.Add(btnL2Manage);
+            groupBoxSsd.Location = new Point(20, 285);
+            groupBoxSsd.Name = "groupBoxSsd";
+            groupBoxSsd.Size = new Size(400, 140);
+            groupBoxSsd.TabIndex = 1;
+            groupBoxSsd.TabStop = false;
+            groupBoxSsd.Text = "SSD 二级缓存（L2，每盘独立配置）";
             // 
+            // lblL2Summary
             lblL2Summary.AutoSize = false;
-            lblL2Summary.Location = new Point(18, 42);
+            lblL2Summary.Location = new Point(15, 32);
             lblL2Summary.Name = "lblL2Summary";
-            lblL2Summary.Size = new Size(384, 32);
+            lblL2Summary.Size = new Size(370, 40);
             lblL2Summary.TabIndex = 0;
-            lblL2Summary.Tag = "ui:secondary";
             lblL2Summary.Text = "尚未配置 L2";
-            lblL2Summary.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            chkPreheat.AutoSize = false;
-            chkPreheat.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            chkPreheat.Location = new Point(18, 76);
-            chkPreheat.Name = "chkPreheat";
-            chkPreheat.Size = new Size(384, 34);
-            chkPreheat.TabIndex = 3;
-            chkPreheat.Text = "启动后预热（仅极速盘，只读 L2）";
-            // 
-            btnL2Manage.Location = new Point(18, 108);
+            // btnL2Manage
+            btnL2Manage.Location = new Point(15, 105);
             btnL2Manage.Name = "btnL2Manage";
-            btnL2Manage.Size = new Size(180, 40);
+            btnL2Manage.Size = new Size(120, 28);
             btnL2Manage.TabIndex = 1;
             btnL2Manage.Text = "L2 管理";
+            btnL2Manage.UseVisualStyleBackColor = true;
             btnL2Manage.Click += btnL2Manage_Click;
+            //
+            // lblMemEstimate
+            //
+            lblMemEstimate.AutoSize = false;
+            lblMemEstimate.ForeColor = SystemColors.GrayText;
+            lblMemEstimate.Location = new Point(20, 435);
+            lblMemEstimate.Name = "lblMemEstimate";
+            lblMemEstimate.Size = new Size(400, 44);
+            lblMemEstimate.TabIndex = 2;
+            lblMemEstimate.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            btnModeManage.Location = new Point(210, 108);
-            btnModeManage.Name = "btnModeManage";
-            btnModeManage.Size = new Size(180, 40);
-            btnModeManage.TabIndex = 2;
-            btnModeManage.Text = "模式管理";
-            btnModeManage.Click += btnModeManage_Click;
+            // 高级（右栏）
             // 
-            // cardUi（界面：小知识 / 开机自启 / 外观）
+            // groupBoxDisk
+            groupBoxDisk.Controls.Add(label2);
+            groupBoxDisk.Controls.Add(txtListenAddress);
+            groupBoxDisk.Controls.Add(lblListenPort);
+            groupBoxDisk.Controls.Add(numListenPort);
+            groupBoxDisk.Controls.Add(chkAutoIscsiLogin);
+            groupBoxDisk.Location = new Point(440, 20);
+            groupBoxDisk.Name = "groupBoxDisk";
+            groupBoxDisk.Size = new Size(400, 150);
+            groupBoxDisk.TabIndex = 3;
+            groupBoxDisk.TabStop = false;
+            groupBoxDisk.Text = "iSCSI 端点";
             // 
-            cardUi.Controls.Add(chkShowTrivia);
-            cardUi.Controls.Add(chkAutoStart);
-            cardUi.Controls.Add(lblTheme);
-            cardUi.Controls.Add(comboTheme);
-            cardUi.Location = new Point(20, 428);
-            cardUi.Name = "cardUi";
-            cardUi.Size = new Size(420, 172);
-            cardUi.TabIndex = 9;
-            cardUi.Tag = "ui:card";
-            cardUi.Text = "界面";
-            // 
-            chkShowTrivia.AutoSize = false;
-            chkShowTrivia.Checked = true;
-            chkShowTrivia.CheckState = CheckState.Checked;
-            chkShowTrivia.Location = new Point(18, 38);
-            chkShowTrivia.Name = "chkShowTrivia";
-            chkShowTrivia.Size = new Size(384, 50);
-            chkShowTrivia.TabIndex = 0;
-            // 
-            chkAutoStart.Location = new Point(18, 90);
-            chkAutoStart.Name = "chkAutoStart";
-            chkAutoStart.Size = new Size(384, 42);
-            chkAutoStart.TabIndex = 2;
-            // 
-            lblTheme.AutoSize = false;
-            lblTheme.Location = new Point(18, 136);
-            lblTheme.Name = "lblTheme";
-            lblTheme.Size = new Size(70, 32);
-            lblTheme.TabIndex = 4;
-            lblTheme.Text = "外观:";
-            lblTheme.TextAlign = ContentAlignment.MiddleLeft;
-            // 
-            comboTheme.Location = new Point(92, 132);
-            comboTheme.Name = "comboTheme";
-            comboTheme.Size = new Size(310, 38);
-            comboTheme.TabIndex = 5;
-            // 
-            // cardDisk（iSCSI 端点）
-            // 
-            cardDisk.Controls.Add(label2);
-            cardDisk.Controls.Add(txtListenAddress);
-            cardDisk.Controls.Add(lblListenPort);
-            cardDisk.Controls.Add(numListenPort);
-            cardDisk.Controls.Add(chkAutoIscsiLogin);
-            cardDisk.Location = new Point(460, 30);
-            cardDisk.Name = "cardDisk";
-            cardDisk.Size = new Size(420, 146);
-            cardDisk.TabIndex = 3;
-            cardDisk.Tag = "ui:card";
-            cardDisk.Text = "iSCSI 端点";
-            // 
-            label2.AutoSize = false;
-            label2.Location = new Point(18, 42);
+            // label2
+            label2.AutoSize = true;
+            label2.Location = new Point(15, 32);
             label2.Name = "label2";
-            label2.Size = new Size(100, 30);
+            label2.Size = new Size(71, 17);
             label2.TabIndex = 0;
             label2.Text = "监听地址:";
-            label2.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            txtListenAddress.Location = new Point(130, 40);
+            // txtListenAddress
+            txtListenAddress.Location = new Point(130, 29);
             txtListenAddress.Name = "txtListenAddress";
-            txtListenAddress.Size = new Size(270, 36);
+            txtListenAddress.Size = new Size(240, 23);
             txtListenAddress.TabIndex = 1;
             // 
-            lblListenPort.AutoSize = false;
-            lblListenPort.Location = new Point(18, 86);
+            // lblListenPort
+            lblListenPort.AutoSize = true;
+            lblListenPort.Location = new Point(15, 67);
             lblListenPort.Name = "lblListenPort";
-            lblListenPort.Size = new Size(100, 30);
+            lblListenPort.Size = new Size(71, 17);
             lblListenPort.TabIndex = 2;
             lblListenPort.Text = "监听端口:";
-            lblListenPort.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            numListenPort.Location = new Point(130, 82);
+            // numListenPort
+            numListenPort.Location = new Point(130, 64);
             numListenPort.Maximum = new decimal(new int[] { 65535, 0, 0, 0 });
             numListenPort.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             numListenPort.Name = "numListenPort";
-            numListenPort.Size = new Size(110, 36);
+            numListenPort.Size = new Size(90, 23);
             numListenPort.TabIndex = 3;
             numListenPort.Value = new decimal(new int[] { 3260, 0, 0, 0 });
             // 
-            chkAutoIscsiLogin.AutoSize = false;
-            chkAutoIscsiLogin.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Regular, GraphicsUnit.Point, 134);
-            chkAutoIscsiLogin.Location = new Point(18, 114);
+            // chkAutoIscsiLogin
+            chkAutoIscsiLogin.AutoSize = true;
+            chkAutoIscsiLogin.Location = new Point(15, 105);
             chkAutoIscsiLogin.Name = "chkAutoIscsiLogin";
-            chkAutoIscsiLogin.Size = new Size(384, 32);
+            chkAutoIscsiLogin.Size = new Size(330, 21);
             chkAutoIscsiLogin.TabIndex = 4;
             chkAutoIscsiLogin.Text = "启用自动 iSCSI 登录（关闭后需手动挂载）";
+            chkAutoIscsiLogin.UseVisualStyleBackColor = true;
             // 
-            // cardAdvancedL1（L1 调参）
+            // groupBoxAdvancedL1
+            groupBoxAdvancedL1.Controls.Add(lblEvictionWindow);
+            groupBoxAdvancedL1.Controls.Add(numEvictionWindow);
+            groupBoxAdvancedL1.Controls.Add(lblEvictionGrace);
+            groupBoxAdvancedL1.Controls.Add(numEvictionGrace);
+            groupBoxAdvancedL1.Controls.Add(lblEvictionBatch);
+            groupBoxAdvancedL1.Controls.Add(numEvictionBatch);
+            groupBoxAdvancedL1.Location = new Point(440, 180);
+            groupBoxAdvancedL1.Name = "groupBoxAdvancedL1";
+            groupBoxAdvancedL1.Size = new Size(400, 145);
+            groupBoxAdvancedL1.TabIndex = 4;
+            groupBoxAdvancedL1.TabStop = false;
+            groupBoxAdvancedL1.Text = "L1 调参";
             // 
-            cardAdvancedL1.Controls.Add(lblEvictionWindow);
-            cardAdvancedL1.Controls.Add(numEvictionWindow);
-            cardAdvancedL1.Controls.Add(lblEvictionGrace);
-            cardAdvancedL1.Controls.Add(numEvictionGrace);
-            cardAdvancedL1.Controls.Add(lblEvictionBatch);
-            cardAdvancedL1.Controls.Add(numEvictionBatch);
-            cardAdvancedL1.Location = new Point(460, 182);
-            cardAdvancedL1.Name = "cardAdvancedL1";
-            cardAdvancedL1.Size = new Size(420, 150);
-            cardAdvancedL1.TabIndex = 4;
-            cardAdvancedL1.Tag = "ui:card";
-            cardAdvancedL1.Text = "L1 调参";
-            // 
-            lblEvictionWindow.AutoSize = false;
-            lblEvictionWindow.Location = new Point(18, 42);
+            // lblEvictionWindow
+            lblEvictionWindow.AutoSize = true;
+            lblEvictionWindow.Location = new Point(15, 32);
             lblEvictionWindow.Name = "lblEvictionWindow";
-            lblEvictionWindow.Size = new Size(150, 30);
+            lblEvictionWindow.Size = new Size(95, 17);
             lblEvictionWindow.TabIndex = 0;
             lblEvictionWindow.Text = "淘汰窗口 (秒):";
-            lblEvictionWindow.TextAlign = ContentAlignment.MiddleLeft;
-            numEvictionWindow.Location = new Point(180, 38);
+            // 
+            // numEvictionWindow
+            numEvictionWindow.Location = new Point(170, 29);
             numEvictionWindow.Maximum = new decimal(new int[] { 86400, 0, 0, 0 });
             numEvictionWindow.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             numEvictionWindow.Name = "numEvictionWindow";
-            numEvictionWindow.Size = new Size(110, 36);
+            numEvictionWindow.Size = new Size(100, 23);
             numEvictionWindow.TabIndex = 1;
             numEvictionWindow.Value = new decimal(new int[] { 3600, 0, 0, 0 });
-            lblEvictionGrace.AutoSize = false;
-            lblEvictionGrace.Location = new Point(18, 80);
+            // 
+            // lblEvictionGrace
+            lblEvictionGrace.AutoSize = true;
+            lblEvictionGrace.Location = new Point(15, 67);
             lblEvictionGrace.Name = "lblEvictionGrace";
-            lblEvictionGrace.Size = new Size(150, 30);
+            lblEvictionGrace.Size = new Size(95, 17);
             lblEvictionGrace.TabIndex = 2;
             lblEvictionGrace.Text = "淘汰宽限 (秒):";
-            lblEvictionGrace.TextAlign = ContentAlignment.MiddleLeft;
-            numEvictionGrace.Location = new Point(180, 76);
+            // 
+            // numEvictionGrace
+            numEvictionGrace.Location = new Point(170, 64);
             numEvictionGrace.Maximum = new decimal(new int[] { 3600, 0, 0, 0 });
             numEvictionGrace.Minimum = new decimal(new int[] { 0, 0, 0, 0 });
             numEvictionGrace.Name = "numEvictionGrace";
-            numEvictionGrace.Size = new Size(110, 36);
+            numEvictionGrace.Size = new Size(100, 23);
             numEvictionGrace.TabIndex = 3;
             numEvictionGrace.Value = new decimal(new int[] { 2, 0, 0, 0 });
-            lblEvictionBatch.AutoSize = false;
-            lblEvictionBatch.Location = new Point(18, 118);
+            // 
+            // lblEvictionBatch
+            lblEvictionBatch.AutoSize = true;
+            lblEvictionBatch.Location = new Point(15, 102);
             lblEvictionBatch.Name = "lblEvictionBatch";
-            lblEvictionBatch.Size = new Size(150, 30);
+            lblEvictionBatch.Size = new Size(95, 17);
             lblEvictionBatch.TabIndex = 4;
             lblEvictionBatch.Text = "单次淘汰块数:";
-            lblEvictionBatch.TextAlign = ContentAlignment.MiddleLeft;
-            numEvictionBatch.Location = new Point(180, 114);
+            // 
+            // numEvictionBatch
+            numEvictionBatch.Location = new Point(170, 99);
             numEvictionBatch.Maximum = new decimal(new int[] { 65536, 0, 0, 0 });
             numEvictionBatch.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             numEvictionBatch.Name = "numEvictionBatch";
-            numEvictionBatch.Size = new Size(110, 36);
+            numEvictionBatch.Size = new Size(100, 23);
             numEvictionBatch.TabIndex = 5;
             numEvictionBatch.Value = new decimal(new int[] { 256, 0, 0, 0 });
             // 
-            // cardAdvancedL2（L2 调参）
+            // groupBoxAdvancedL2
+            groupBoxAdvancedL2.Controls.Add(lblSsdConservative);
+            groupBoxAdvancedL2.Controls.Add(trackSsdConservative);
+            groupBoxAdvancedL2.Controls.Add(lblSsdConservativeVal);
+            groupBoxAdvancedL2.Controls.Add(lblGhostFraction);
+            groupBoxAdvancedL2.Controls.Add(numGhostFraction);
+            groupBoxAdvancedL2.Location = new Point(440, 335);
+            groupBoxAdvancedL2.Name = "groupBoxAdvancedL2";
+            groupBoxAdvancedL2.Size = new Size(400, 140);
+            groupBoxAdvancedL2.TabIndex = 5;
+            groupBoxAdvancedL2.TabStop = false;
+            groupBoxAdvancedL2.Text = "L2 调参";
             // 
-            cardAdvancedL2.Controls.Add(lblSsdConservative);
-            cardAdvancedL2.Controls.Add(trackSsdConservative);
-            cardAdvancedL2.Controls.Add(lblSsdConservativeVal);
-            cardAdvancedL2.Controls.Add(lblGhostFraction);
-            cardAdvancedL2.Controls.Add(numGhostFraction);
-            cardAdvancedL2.Location = new Point(460, 340);
-            cardAdvancedL2.Name = "cardAdvancedL2";
-            cardAdvancedL2.Size = new Size(420, 150);
-            cardAdvancedL2.TabIndex = 5;
-            cardAdvancedL2.Tag = "ui:card";
-            cardAdvancedL2.Text = "L2 调参";
-            // 
-            lblSsdConservative.AutoSize = false;
-            lblSsdConservative.Location = new Point(18, 42);
+            // lblSsdConservative
+            lblSsdConservative.AutoSize = true;
+            lblSsdConservative.Location = new Point(15, 30);
             lblSsdConservative.Name = "lblSsdConservative";
-            lblSsdConservative.Size = new Size(220, 24);
+            lblSsdConservative.Size = new Size(95, 17);
             lblSsdConservative.TabIndex = 0;
             lblSsdConservative.Text = "保守线 (占用率):";
-            lblSsdConservative.TextAlign = ContentAlignment.MiddleLeft;
-            trackSsdConservative.Location = new Point(18, 66);
+            // 
+            // trackSsdConservative
+            trackSsdConservative.Location = new Point(15, 55);
+            trackSsdConservative.Maximum = 99;
+            trackSsdConservative.Minimum = 50;
             trackSsdConservative.Name = "trackSsdConservative";
-            trackSsdConservative.Size = new Size(320, 38);
+            trackSsdConservative.Size = new Size(300, 45);
             trackSsdConservative.TabIndex = 1;
-            trackSsdConservative.MaxValue = 99;
-            trackSsdConservative.MinValue = 50;
+            trackSsdConservative.TickFrequency = 5;
             trackSsdConservative.Value = 80;
-            trackSsdConservative.Dots = true;
-            trackSsdConservative.ValueChanged += (s, e) => trackSsdConservative_Scroll(s, EventArgs.Empty);
-            lblSsdConservativeVal.AutoSize = false;
-            lblSsdConservativeVal.Font = new Font("Consolas", 12F, FontStyle.Bold, GraphicsUnit.Point, 134);
-            lblSsdConservativeVal.Location = new Point(346, 66);
+            trackSsdConservative.Scroll += trackSsdConservative_Scroll;
+            // 
+            // lblSsdConservativeVal
+            lblSsdConservativeVal.AutoSize = true;
+            lblSsdConservativeVal.Location = new Point(325, 55);
             lblSsdConservativeVal.Name = "lblSsdConservativeVal";
-            lblSsdConservativeVal.Size = new Size(58, 38);
+            lblSsdConservativeVal.Size = new Size(32, 17);
             lblSsdConservativeVal.TabIndex = 2;
             lblSsdConservativeVal.Text = "80%";
-            lblSsdConservativeVal.TextAlign = ContentAlignment.MiddleLeft;
-            lblGhostFraction.AutoSize = false;
-            lblGhostFraction.Location = new Point(18, 112);
+            // 
+            // lblGhostFraction
+            lblGhostFraction.AutoSize = true;
+            lblGhostFraction.Location = new Point(15, 105);
             lblGhostFraction.Name = "lblGhostFraction";
-            lblGhostFraction.Size = new Size(150, 26);
+            lblGhostFraction.Size = new Size(75, 17);
             lblGhostFraction.TabIndex = 3;
             lblGhostFraction.Text = "ghost 倍率:";
-            lblGhostFraction.TextAlign = ContentAlignment.MiddleLeft;
+            // 
+            // numGhostFraction
             numGhostFraction.DecimalPlaces = 2;
             numGhostFraction.Increment = new decimal(new int[] { 1, 0, 0, 65536 });
-            numGhostFraction.Location = new Point(180, 108);
+            numGhostFraction.Location = new Point(170, 102);
             numGhostFraction.Maximum = new decimal(new int[] { 4, 0, 0, 0 });
             numGhostFraction.Minimum = new decimal(new int[] { 0, 0, 0, 0 });
             numGhostFraction.Name = "numGhostFraction";
-            numGhostFraction.Size = new Size(110, 36);
+            numGhostFraction.Size = new Size(100, 23);
             numGhostFraction.TabIndex = 4;
             numGhostFraction.Value = new decimal(new int[] { 1, 0, 0, 0 });
             // 
-            // lblMemEstimate（预计额外内存，放在右侧按钮下方）
+            // 底部按钮
             // 
-            lblMemEstimate.AutoSize = false;
-            lblMemEstimate.ForeColor = SystemColors.GrayText;
-            lblMemEstimate.Location = new Point(460, 552);
-            lblMemEstimate.Name = "lblMemEstimate";
-            lblMemEstimate.Size = new Size(420, 40);
-            lblMemEstimate.TabIndex = 2;
-            lblMemEstimate.Tag = "ui:secondary";
-            lblMemEstimate.TextAlign = ContentAlignment.MiddleLeft;
-            // 
-            // 底部按钮：帮助文档 / 校验 L2 / 确定并保存
-            // 
-            btnDocs.Location = new Point(540, 502);
+            btnDocs.Location = new Point(20, 615);
             btnDocs.Name = "btnDocs";
-            btnDocs.Size = new Size(110, 42);
+            btnDocs.Size = new Size(100, 35);
             btnDocs.TabIndex = 7;
-            btnDocs.Text = "帮助文档";
+            btnDocs.Text = "文档";
+            btnDocs.UseVisualStyleBackColor = true;
             btnDocs.Click += btnDocs_Click;
             // 
-            btnVerifyL2.Location = new Point(660, 502);
-            btnVerifyL2.Name = "btnVerifyL2";
-            btnVerifyL2.Size = new Size(110, 42);
-            btnVerifyL2.TabIndex = 8;
-            btnVerifyL2.Text = "校验 L2";
-            btnVerifyL2.Visible = false;
-            // 
-            btnSave.Location = new Point(780, 502);
+            btnSave.Location = new Point(740, 615);
             btnSave.Name = "btnSave";
-            btnSave.Size = new Size(110, 42);
-            btnSave.TabIndex = 9;
+            btnSave.Size = new Size(100, 35);
+            btnSave.TabIndex = 8;
             btnSave.Text = "确定并保存";
-            btnSave.Type = AntdUI.TTypeMini.Primary;
+            btnSave.UseVisualStyleBackColor = true;
             btnSave.Click += btnSave_Click;
             // 
             // Settings
             // 
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            // 高度留出 20（逻辑）底部余量：原来 600 刚好等于内容底边，
-            // 圆角卡片的下边框会贴在窗口边缘上被裁掉。
-            ClientSize = new Size(900, 620);
+            AutoScaleDimensions = new SizeF(7F, 17F);
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = new Size(860, 670);
             Controls.Add(lblBasicHeader);
             Controls.Add(lblAdvancedHeader);
-            Controls.Add(cardCache);
-            Controls.Add(cardSsd);
-            Controls.Add(cardUi);
-            Controls.Add(cardDisk);
-            Controls.Add(cardAdvancedL1);
-            Controls.Add(cardAdvancedL2);
-            Controls.Add(btnDocs);
-            Controls.Add(btnVerifyL2);
-            Controls.Add(btnSave);
+            Controls.Add(groupBoxCache);
+            Controls.Add(groupBoxSsd);
             Controls.Add(lblMemEstimate);
+            Controls.Add(groupBoxDisk);
+            Controls.Add(groupBoxAdvancedL1);
+            Controls.Add(groupBoxAdvancedL2);
+            Controls.Add(btnDocs);
+            Controls.Add(btnSave);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -538,62 +488,67 @@ namespace FlyDisk
             StartPosition = FormStartPosition.CenterParent;
             Text = "软件设置";
             Load += Settings_Load;
-            cardCache.ResumeLayout(false);
-            cardSsd.ResumeLayout(false);
-            cardUi.ResumeLayout(false);
-            cardDisk.ResumeLayout(false);
-            cardAdvancedL1.ResumeLayout(false);
-            cardAdvancedL2.ResumeLayout(false);
+            ((System.ComponentModel.ISupportInitialize)trackEviction).EndInit();
+            ((System.ComponentModel.ISupportInitialize)trackStop).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numL1Max).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numListenPort).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionWindow).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionGrace).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numEvictionBatch).EndInit();
+            ((System.ComponentModel.ISupportInitialize)trackSsdConservative).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numGhostFraction).EndInit();
+            groupBoxCache.ResumeLayout(false);
+            groupBoxCache.PerformLayout();
+            groupBoxSsd.ResumeLayout(false);
+            groupBoxSsd.PerformLayout();
+            groupBoxDisk.ResumeLayout(false);
+            groupBoxDisk.PerformLayout();
+            groupBoxAdvancedL1.ResumeLayout(false);
+            groupBoxAdvancedL1.PerformLayout();
+            groupBoxAdvancedL2.ResumeLayout(false);
+            groupBoxAdvancedL2.PerformLayout();
             ResumeLayout(false);
         }
 
         #endregion
 
-        private RoundedCheckbox chkEnableCache;
-        private AntdUI.Label lblBasicHeader;
-        private AntdUI.Label lblAdvancedHeader;
-        private AntdUI.Label lblEviction;
-        private AntdUI.Slider trackEviction;
-        private AntdUI.Label lblStop;
-        private AntdUI.Slider trackStop;
-        private AntdUI.Button btnSave;
-        private AntdUI.Button btnDocs;
-        private AntdUI.Button btnVerifyL2;
-        private UiCard cardUi;
-        private RoundedCheckbox chkShowTrivia;
-        private RoundedCheckbox chkAutoStart;
-        private AntdUI.Label lblTheme;
-        private AntdUI.Select comboTheme;
-        private AntdUI.Label lblEvictionVal;
-        private AntdUI.Label lblStopVal;
-        private AntdUI.Label lblL1Max;
-        private AntdUI.InputNumber numL1Max;
-        private RoundedCheckbox chkL1NoCap;
-        private UiCard cardCache;
-        private UiCard cardSsd;
-        private AntdUI.Label lblL2Summary;
-        private AntdUI.Button btnL2Manage;
-        private AntdUI.Button btnModeManage;
-        private RoundedCheckbox chkPreheat;
-        private AntdUI.Label lblMemEstimate;
-        private UiCard cardDisk;
-        private AntdUI.Label label2;
-        private AntdUI.Input txtListenAddress;
-        private AntdUI.Label lblListenPort;
-        private AntdUI.InputNumber numListenPort;
-        private RoundedCheckbox chkAutoIscsiLogin;
-        private UiCard cardAdvancedL1;
-        private AntdUI.Label lblEvictionWindow;
-        private AntdUI.InputNumber numEvictionWindow;
-        private AntdUI.Label lblEvictionGrace;
-        private AntdUI.InputNumber numEvictionGrace;
-        private AntdUI.Label lblEvictionBatch;
-        private AntdUI.InputNumber numEvictionBatch;
-        private UiCard cardAdvancedL2;
-        private AntdUI.Label lblSsdConservative;
-        private AntdUI.Slider trackSsdConservative;
-        private AntdUI.Label lblSsdConservativeVal;
-        private AntdUI.Label lblGhostFraction;
-        private AntdUI.InputNumber numGhostFraction;
+        private CheckBox chkEnableCache;
+        private Label lblBasicHeader;
+        private Label lblAdvancedHeader;
+        private Label lblEviction;
+        private TrackBar trackEviction;
+        private Label lblStop;
+        private TrackBar trackStop;
+        private Button btnSave;
+        private Button btnDocs;
+        private Label lblEvictionVal;
+        private Label lblStopVal;
+        private Label lblL1Max;
+        private NumericUpDown numL1Max;
+        private CheckBox chkL1NoCap;
+        private GroupBox groupBoxCache;
+        private GroupBox groupBoxSsd;
+        private Label lblL2Summary;
+        private Button btnL2Manage;
+        private Label lblMemEstimate;
+        private GroupBox groupBoxDisk;
+        private Label label2;
+        private TextBox txtListenAddress;
+        private Label lblListenPort;
+        private NumericUpDown numListenPort;
+        private CheckBox chkAutoIscsiLogin;
+        private GroupBox groupBoxAdvancedL1;
+        private Label lblEvictionWindow;
+        private NumericUpDown numEvictionWindow;
+        private Label lblEvictionGrace;
+        private NumericUpDown numEvictionGrace;
+        private Label lblEvictionBatch;
+        private NumericUpDown numEvictionBatch;
+        private GroupBox groupBoxAdvancedL2;
+        private Label lblSsdConservative;
+        private TrackBar trackSsdConservative;
+        private Label lblSsdConservativeVal;
+        private Label lblGhostFraction;
+        private NumericUpDown numGhostFraction;
     }
 }

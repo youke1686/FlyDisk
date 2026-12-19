@@ -70,13 +70,13 @@ namespace FlyDisk
                     // 闸已拿下：此刻没人在用，可以安全删缓存内容
                     if (File.Exists(cache.ContainerPath)) File.Delete(cache.ContainerPath);
                     if (File.Exists(cache.IndexPath)) File.Delete(cache.IndexPath);
+
                     // W9：日志文件同属缓存账本，清空时一起删除；wb.journal 仍绝不触碰。
                     foreach (string extra in new[] { L2LedgerFormat.LogFileName, L2LedgerFormat.LogTempFileName })
                     {
                         string p = Path.Combine(cache.Directory, extra);
                         if (File.Exists(p)) File.Delete(p);
                     }
-                    // W8.2-1：**绝不删除/修改 wb.journal**（它不属于“可清空的缓存内容”）。
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -234,26 +234,26 @@ namespace FlyDisk
         private readonly Panel _header = new();
         private readonly Panel _rowsPanel = new();
         private readonly FlowLayoutPanel _rows = new();
-        private readonly AntdUI.Input _details = new();
+        private readonly TextBox _details = new();
         private readonly ToolTip _tips = new();
-        private readonly AntdUI.Label _hdrDisk = new();
-        private readonly AntdUI.Label _hdrVolume = new();
-        private readonly AntdUI.Label _hdrLimit = new();
-        private readonly AntdUI.Label _hdrUsed = new();
-        private readonly AntdUI.Label _hdrSectors = new();
-        private readonly AntdUI.Label _hdrMemory = new();
-        private readonly AntdUI.Label _hdrEnabled = new();
-        private readonly AntdUI.Label _hdrStatus = new();
+        private readonly Label _hdrDisk = new();
+        private readonly Label _hdrVolume = new();
+        private readonly Label _hdrLimit = new();
+        private readonly Label _hdrUsed = new();
+        private readonly Label _hdrSectors = new();
+        private readonly Label _hdrMemory = new();
+        private readonly Label _hdrEnabled = new();
+        private readonly Label _hdrStatus = new();
 
         /// <summary>底部合计：所有启用行的索引内存估算之和（被动信息，不做启动拦截）</summary>
-        private readonly AntdUI.Label _lblMemoryTotal = new();
+        private readonly Label _lblMemoryTotal = new();
 
-        private readonly AntdUI.Button _add = new();
-        private readonly AntdUI.Button _delete = new();
-        private readonly AntdUI.Button _clear = new();
-        private readonly AntdUI.Button _open = new();
-        private readonly AntdUI.Button _ok = new();
-        private readonly AntdUI.Button _cancel = new();
+        private readonly Button _add = new();
+        private readonly Button _delete = new();
+        private readonly Button _clear = new();
+        private readonly Button _open = new();
+        private readonly Button _ok = new();
+        private readonly Button _cancel = new();
 
         public Dictionary<string, List<Control>> TextBindings { get; } = new();
 
@@ -296,19 +296,19 @@ namespace FlyDisk
         private sealed class RowView
         {
             public Row Data = new();
-            public AntdUI.Panel Container = new();
-            public AntdUI.Panel Accent = new();
-            public AntdUI.Select Disk = new();
-            public AntdUI.Label DiskText = new();
-            public AntdUI.Label DiskPrompt = new();
-            public AntdUI.Select Volume = new();
-            public AntdUI.Label VolumeText = new();
-            public AntdUI.Input Limit = new();
-            public AntdUI.Label Used = new();
-            public AntdUI.Input Sectors = new();
-            public AntdUI.Label Memory = new();
-            public RoundedCheckbox EnableBox = new();
-            public AntdUI.Label Status = new();
+            public Panel Container = new();
+            public Panel Accent = new();
+            public ComboBox Disk = new();
+            public Label DiskText = new();
+            public Label DiskPrompt = new();
+            public ComboBox Volume = new();
+            public Label VolumeText = new();
+            public TextBox Limit = new();
+            public Label Used = new();
+            public TextBox Sectors = new();
+            public Label Memory = new();
+            public CheckBox EnableBox = new();
+            public Label Status = new();
             public string LastValidLimit = string.Empty;
             public string LastValidSectors = string.Empty;
         }
@@ -319,23 +319,20 @@ namespace FlyDisk
             BuildChoices();
 
             Text = Locale.T("l2m.title");
-            // 显式像素布局：用 Dpi 缩放，避免全局 9.5pt 字体把 7×17 放大 1.3 倍
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(7F, 17F);
+            AutoScaleMode = AutoScaleMode.Font;
             // 8 列在 860 宽下状态列经常被截断；改为可调大小，默认给足宽度，并加"选中行详情"。
             FormBorderStyle = FormBorderStyle.Sizable;
             MinimizeBox = false;
             MaximizeBox = true;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(1000, 620);
-            MinimumSize = new Size(900, 560);
+            ClientSize = new Size(1000, 600);
+            MinimumSize = new Size(900, 540);
 
             BuildLayout();
             BuildButtons();
             FillRows();
-            // 行控件也必须在创建后再整体缩放，否则行高/勾选框仍是 96-DPI 像素，文字会被裁。
-            UIThemeHelper.ApplyDpiScale(this);
 
             Bind("l2m.title", this);   // 占位：窗口标题由 ApplyDynamicText 刷
             Bind("l2m.add", _add);
@@ -352,8 +349,6 @@ namespace FlyDisk
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            // AntdUI 控件统一上色 / 圆角 / 字体
-            UIThemeHelper.Apply(this);
             // 基类会重新上色（提示标签的底色 / 行左侧色条都会被刷掉），这里补回来
             foreach (RowView view in _rowViews)
             {
@@ -392,6 +387,7 @@ namespace FlyDisk
                 bool unknown = !view.Data.IsRecognized || IsScannedUnmapped(view.Data);
                 DiskChoice? selected = _diskChoices.Find(c =>
                     string.Equals(c.Identity, view.Data.DiskIdentity, StringComparison.Ordinal));
+                view.Disk.BeginUpdate();
                 view.Disk.Items.Clear();
                 if (unknown)
                 {
@@ -403,6 +399,7 @@ namespace FlyDisk
                     foreach (DiskChoice choice in _diskChoices) view.Disk.Items.Add(choice);
                     view.Disk.SelectedIndex = selected != null ? view.Disk.Items.IndexOf(selected) : -1;
                 }
+                view.Disk.EndUpdate();
                 view.DiskPrompt.Text = Locale.T("l2m.pickDisk");
                 view.DiskText.Text = unknown ? Locale.T("l2m.unknownDisk")
                                              : (selected?.Text ?? Locale.T("l2m.unknownDisk"));
@@ -531,14 +528,14 @@ namespace FlyDisk
             _header.Location = new Point(12, 12);
             _header.Size = new Size(976, 24);
             _header.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            ConfigureHeader(_hdrDisk, 8, 250, "l2m.col.disk");
-            ConfigureHeader(_hdrVolume, 264, 92, "l2m.col.volume");
-            ConfigureHeader(_hdrLimit, 362, 84, "l2m.col.limit");
-            ConfigureHeader(_hdrUsed, 452, 88, "l2m.col.used");
-            ConfigureHeader(_hdrSectors, 546, 58, "l2m.col.sectors");
-            ConfigureHeader(_hdrMemory, 610, 96, "l2m.col.memory");
-            ConfigureHeader(_hdrEnabled, 712, 48, "l2m.col.enabled");
-            ConfigureHeader(_hdrStatus, 766, 206, "l2m.col.status");
+            ConfigureHeader(_hdrDisk, 8, 210, "l2m.col.disk");
+            ConfigureHeader(_hdrVolume, 222, 92, "l2m.col.volume");
+            ConfigureHeader(_hdrLimit, 318, 84, "l2m.col.limit");
+            ConfigureHeader(_hdrUsed, 406, 88, "l2m.col.used");
+            ConfigureHeader(_hdrSectors, 498, 58, "l2m.col.sectors");
+            ConfigureHeader(_hdrMemory, 560, 100, "l2m.col.memory");
+            ConfigureHeader(_hdrEnabled, 664, 56, "l2m.col.enabled");
+            ConfigureHeader(_hdrStatus, 724, 240, "l2m.col.status");
             _header.Controls.AddRange(new Control[]
             {
                 _hdrDisk, _hdrVolume, _hdrLimit, _hdrUsed, _hdrSectors, _hdrMemory, _hdrEnabled, _hdrStatus
@@ -562,33 +559,28 @@ namespace FlyDisk
             Controls.Add(_rowsPanel);
 
             _details.Location = new Point(12, 472);
-            _details.Size = new Size(976, 72);
+            _details.Size = new Size(976, 54);
             _details.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _details.Multiline = true;
             _details.ReadOnly = true;
-            _details.AutoScroll = true;
-            _details.WordWrap = true;
+            _details.ScrollBars = ScrollBars.Vertical;
             _details.TabStop = false;
-            _details.Radius = UIThemeHelper.ControlRadius;
-            _details.Tag = "ui:log";
+            _details.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(_details);
 
-            _lblMemoryTotal.Location = new Point(12, 552);
+            _lblMemoryTotal.Location = new Point(12, 530);
             _lblMemoryTotal.Size = new Size(976, 20);
             _lblMemoryTotal.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            _lblMemoryTotal.Tag = "ui:secondary";
             _lblMemoryTotal.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(_lblMemoryTotal);
         }
 
-        private static void ConfigureHeader(AntdUI.Label label, int x, int width, string key)
+        private static void ConfigureHeader(Label label, int x, int width, string key)
         {
             label.Location = new Point(x, 2);
-            label.Size = new Size(width, 22);
-            label.AutoSize = false;
+            label.Size = new Size(width, 20);
             // 列标题居中：长标题（索引内存 / 上限 (GiB)）不会被右边界裁掉。
             label.TextAlign = ContentAlignment.MiddleCenter;
-            label.Tag = "ui:secondary";
             label.Text = Locale.T(key);
         }
 
@@ -604,30 +596,53 @@ namespace FlyDisk
             _tips.SetToolTip(_hdrStatus, Locale.T("l2m.tip.status"));
         }
 
+        /// <summary>让盘 / 卷下拉项的文本居中；窄列只截断显示，ToolTip 与下拉宽度负责看全。</summary>
+        private static void DrawCenteredComboItem(object? sender, DrawItemEventArgs e)
+        {
+            if (sender is not ComboBox combo || e.Index < 0) return;
+
+            // 不用 e.DrawBackground：深色主题下它可能按系统色刷白底；直接用控件自己的底色。
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            Color background = selected ? SystemColors.Highlight : combo.BackColor;
+            Color foreground = selected ? SystemColors.HighlightText : (combo.Enabled ? combo.ForeColor : SystemColors.GrayText);
+            using (var brush = new SolidBrush(background))
+            {
+                e.Graphics.FillRectangle(brush, e.Bounds);
+            }
+
+            string text = combo.Items[e.Index]?.ToString() ?? string.Empty;
+            TextRenderer.DrawText(e.Graphics, text, combo.Font, e.Bounds, foreground,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (selected) e.DrawFocusRectangle();
+        }
+
         private void BuildButtons()
         {
-            void Place(AntdUI.Button button, int x, int width)
+            void Place(Button button, int x, int width)
             {
-                button.Location = new Point(x, 584);
-                button.Size = new Size(width, 36);
+                button.Location = new Point(x, 560);
+                button.Size = new Size(width, 30);
                 button.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+                button.UseVisualStyleBackColor = true;
                 Controls.Add(button);
             }
 
-            Place(_add, 12, 96);
-            Place(_delete, 116, 96);
-            Place(_clear, 220, 140);
-            Place(_open, 368, 110);
+            Place(_add, 12, 90);
+            Place(_delete, 110, 90);
+            Place(_clear, 208, 130);
+            Place(_open, 346, 100);
 
-            _cancel.Location = new Point(772, 584);
-            _cancel.Size = new Size(104, 36);
+            _cancel.Location = new Point(778, 560);
+            _cancel.Size = new Size(100, 30);
             _cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _cancel.UseVisualStyleBackColor = true;
             Controls.Add(_cancel);
 
-            _ok.Location = new Point(884, 584);
-            _ok.Size = new Size(104, 36);
+            _ok.Location = new Point(886, 560);
+            _ok.Size = new Size(100, 30);
             _ok.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            _ok.Type = AntdUI.TTypeMini.Primary;
+            _ok.UseVisualStyleBackColor = true;
             Controls.Add(_ok);
 
             _add.Click += (s, e) => AddNewRow();
@@ -796,25 +811,19 @@ namespace FlyDisk
         private static bool IsScannedUnmapped(Row row)
             => !row.IsConfig && row.CacheDirectory.Length > 0 && row.DiskIdentity.Length == 0;
 
-        private int RowWidth => Math.Max(DpiScale.S(this, 836), _rowsPanel.ClientSize.Width - DpiScale.S(this, 4));
+        private int RowWidth => Math.Max(836, _rowsPanel.ClientSize.Width - 4);
 
         private void ResizeRows()
         {
             int width = RowWidth;
-            _header.Width = Math.Max(DpiScale.S(this, 836), _rowsPanel.ClientSize.Width);
-
-            // 状态列的左边界**不要**再乘一次 DeviceDpi/96：行控件在 ApplyDpiScale 之前创建，
-            // 构造期已经按 DPI 缩放了一轮；再乘一次会把左边界推到行宽之外，状态文字被右边界裁掉。
-            // 直接用已经缩放好的坐标，宽度补到行尾即可。
-            int statusLeft = _hdrStatus.Left;
-            int minStatus = DpiScale.S(this, 104);
-            int statusWidth = Math.Max(minStatus, width - statusLeft - DpiScale.S(this, 8));
+            _header.Width = Math.Max(836, _rowsPanel.ClientSize.Width);
+            int statusWidth = Math.Max(104, width - 732);
             _hdrStatus.Width = statusWidth;
 
             foreach (RowView view in _rowViews)
             {
                 view.Container.Width = width;
-                view.Status.Width = Math.Max(minStatus, width - view.Status.Left - DpiScale.S(this, 8));
+                view.Status.Width = statusWidth;
             }
         }
 
@@ -822,91 +831,91 @@ namespace FlyDisk
         {
             var view = new RowView { Data = row };
 
-            view.Container = new AntdUI.Panel
+            view.Container = new Panel
             {
-                Height = 40,
+                Height = 30,
                 Width = RowWidth,
-                Margin = new Padding(0, 0, 0, 6),
-                Radius = UIThemeHelper.ControlRadius,
-                BorderWidth = 1f,
-                Tag = "ui:card",
+                Margin = new Padding(0, 0, 0, 4),
             };
-            view.Accent = new AntdUI.Panel
+            view.Accent = new Panel { Location = new Point(0, 0), Size = new Size(3, 30) };
+            view.Disk = new ComboBox
             {
-                Location = new Point(0, 0),
-                Size = new Size(4, 40),
-                Radius = 0,
+                Location = new Point(8, 3),
+                Size = new Size(210, 24),
+                DropDownWidth = 460,   // 下拉列表里放全盘名（窄列只显示截断名，靠 ToolTip 看全）
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 20,
             };
-            view.Disk = new AntdUI.Select
+            view.DiskPrompt = new Label
             {
-                Location = new Point(10, 4),
-                Size = new Size(250, 32),
-                TextAlign = HorizontalAlignment.Center,
-            };
-            view.DiskPrompt = new AntdUI.Label
-            {
-                Location = new Point(14, 8),
-                Size = new Size(242, 24),
+                Location = new Point(12, 6),
+                Size = new Size(202, 18),
                 TextAlign = ContentAlignment.MiddleCenter,
                 Text = Locale.T("l2m.pickDisk"),
                 Cursor = Cursors.Hand,
             };
-            view.DiskText = new AntdUI.Label
+            view.DiskText = new Label
             {
-                Location = new Point(10, 4),
-                Size = new Size(250, 32),
+                Location = new Point(8, 3),
+                Size = new Size(210, 24),
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoEllipsis = true,
             };
-            view.Volume = new AntdUI.Select
+            view.Volume = new ComboBox
             {
-                Location = new Point(264, 4),
-                Size = new Size(92, 32),
-                TextAlign = HorizontalAlignment.Center,
+                Location = new Point(222, 3),
+                Size = new Size(92, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 20,
             };
-            view.VolumeText = new AntdUI.Label
+            view.VolumeText = new Label
             {
-                Location = new Point(264, 4),
-                Size = new Size(92, 32),
+                Location = new Point(222, 3),
+                Size = new Size(92, 24),
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoEllipsis = true,
             };
-            view.Limit = new AntdUI.Input
+            view.Limit = new TextBox
             {
-                Location = new Point(362, 4),
-                Size = new Size(84, 32),
+                Location = new Point(318, 3),
+                Size = new Size(84, 24),
                 TextAlign = HorizontalAlignment.Center,
             };
-            view.Used = new AntdUI.Label
+            view.Used = new Label
             {
-                Location = new Point(452, 8),
-                Size = new Size(88, 24),
+                Location = new Point(406, 7),
+                Size = new Size(88, 20),
                 TextAlign = ContentAlignment.MiddleCenter,
             };
-            view.Sectors = new AntdUI.Input
+            view.Sectors = new TextBox
             {
-                Location = new Point(546, 4),
-                Size = new Size(58, 32),
+                Location = new Point(498, 3),
+                Size = new Size(58, 24),
                 TextAlign = HorizontalAlignment.Center,
             };
-            view.Memory = new AntdUI.Label
+            view.Memory = new Label
             {
-                Location = new Point(610, 8),
-                Size = new Size(96, 24),
+                Location = new Point(560, 7),
+                Size = new Size(100, 20),
                 TextAlign = ContentAlignment.MiddleCenter,
             };
-            view.Status = new AntdUI.Label
+            view.Status = new Label
             {
-                Location = new Point(766, 8),
-                Size = new Size(206, 24),
+                Location = new Point(724, 7),
+                Size = new Size(240, 20),
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoEllipsis = true,
             };
-            view.EnableBox = new RoundedCheckbox
+            view.EnableBox = new CheckBox
             {
-                Location = new Point(720, 5),
-                Size = new Size(30, 30),
+                Location = new Point(682, 5),
+                Size = new Size(20, 20),
                 Checked = row.Enabled,
+                CheckAlign = ContentAlignment.MiddleCenter,
             };
 
             DiskChoice? selected = _diskChoices.Find(c =>
@@ -929,7 +938,7 @@ namespace FlyDisk
             {
                 view.Volume.Items.Add(row.CacheVolume);
             }
-            view.Volume.SelectedIndex = row.CacheVolume.Length > 0 ? view.Volume.Items.IndexOf(row.CacheVolume) : -1;
+            view.Volume.SelectedItem = row.CacheVolume.Length > 0 ? row.CacheVolume : null;
 
             // 已初始化的行：盘与卷用文字展示（不能改）；未初始化才显示下拉。
             view.DiskText.Text = unknown ? Locale.T("l2m.unknownDisk") : (selected?.Text ?? Locale.T("l2m.unknownDisk"));
@@ -962,16 +971,17 @@ namespace FlyDisk
             view.EnableBox.Enabled = !valueReadOnly;
 
             // 初始值设完再挂事件，避免被当成用户修改
-            view.Disk.ClosedItem += (s, e) => DiskChanged(view);
+            view.Disk.SelectionChangeCommitted += (s, e) => DiskChanged(view);
             view.Disk.SelectedIndexChanged += (s, e) => UpdateDiskPrompt(view);
-            view.Disk.ExpandDropChanged += (s, e) => UpdateDiskPrompt(view);
+            view.Disk.DropDown += (s, e) => UpdateDiskPrompt(view);
+            view.Disk.DropDownClosed += (s, e) => UpdateDiskPrompt(view);
             view.DiskPrompt.Click += (s, e) =>
             {
                 SelectView(view);
                 view.Disk.Focus();
-                view.Disk.ExpandDrop = true;
+                view.Disk.DroppedDown = true;
             };
-            view.Volume.ClosedItem += (s, e) => VolumeChanged(view);
+            view.Volume.SelectionChangeCommitted += (s, e) => VolumeChanged(view);
             view.Limit.KeyPress += LimitBox_KeyPress;
             view.Limit.TextChanged += (s, e) => LimitTextChanged(view);
             view.Limit.Leave += (s, e) => NormalizeLimit(view);
@@ -979,6 +989,8 @@ namespace FlyDisk
             view.Sectors.TextChanged += (s, e) => SectorsTextChanged(view);
             view.Sectors.Leave += (s, e) => NormalizeSectors(view);
 
+            view.Disk.DrawItem += DrawCenteredComboItem;
+            view.Volume.DrawItem += DrawCenteredComboItem;
             view.Disk.Enter += (s, e) => SelectView(view);
             view.Volume.Enter += (s, e) => SelectView(view);
             view.Limit.Enter += (s, e) => SelectView(view);
@@ -1038,22 +1050,10 @@ namespace FlyDisk
             UpdateDetails();
         }
 
-        private static DiskChoice? SelectedDisk(AntdUI.Select select)
-        {
-            int index = select.SelectedIndex;
-            return index >= 0 && index < select.Items.Count ? select.Items[index] as DiskChoice : null;
-        }
-
-        private static string SelectedVolume(AntdUI.Select select)
-        {
-            int index = select.SelectedIndex;
-            return index >= 0 && index < select.Items.Count ? select.Items[index] as string ?? string.Empty : string.Empty;
-        }
-
         /// <summary>提示标签要贴住盘下拉的底色，并跟随主题（主题刷新后需重调）</summary>
         private static void StylePrompt(RowView view)
         {
-            view.DiskPrompt.BackColor = view.Disk.BackColor ?? ThemeManager.Palette.CardBg;
+            view.DiskPrompt.BackColor = view.Disk.BackColor;
             view.DiskPrompt.ForeColor = ThemeManager.Palette.TextSecondary;
         }
 
@@ -1061,7 +1061,7 @@ namespace FlyDisk
         private static void UpdateDiskPrompt(RowView view)
         {
             view.DiskPrompt.Visible = !view.Data.Initialized && view.Disk.Enabled &&
-                                      view.Disk.SelectedIndex < 0 && !view.Disk.ExpandDrop;
+                                      view.Disk.SelectedIndex < 0 && !view.Disk.DroppedDown;
         }
 
         private void DiskChanged(RowView view)
@@ -1069,7 +1069,7 @@ namespace FlyDisk
             Row row = view.Data;
             if (row.Initialized) return;   // 已初始化的行：盘/卷是文字，不允许改
 
-            if (SelectedDisk(view.Disk) is not DiskChoice choice)
+            if (view.Disk.SelectedItem is not DiskChoice choice)
             {
                 row.DiskIdentity = string.Empty;
                 row.OwnerHash = 0;
@@ -1122,7 +1122,7 @@ namespace FlyDisk
             row.BytesPerSector = choice.Info?.BytesPerSector ?? row.BytesPerSector;
 
             // 换盘后旧目录/实占不再属于这一行；按新盘 + 当前卷给出预期目录（可能尚不存在）。
-            string volume = SelectedVolume(view.Volume);
+            string volume = view.Volume.SelectedItem as string ?? string.Empty;
             row.CacheDirectory = volume.Length > 0
                 ? SsdCacheService.GetDiskCacheDirectory(volume, choice.OwnerHash)
                 : string.Empty;
@@ -1156,7 +1156,7 @@ namespace FlyDisk
         {
             Row row = view.Data;
             if (row.Initialized) return;
-            row.CacheVolume = SelectedVolume(view.Volume);
+            row.CacheVolume = view.Volume.SelectedItem as string ?? string.Empty;
 
             // 换卷后旧目录/实占不再属于这一行；按当前盘 + 新卷给出预期目录（可能尚不存在）。
             row.CacheDirectory = row.OwnerHash != 0 && row.CacheVolume.Length > 0
@@ -1176,8 +1176,8 @@ namespace FlyDisk
             if (e.KeyChar >= '0' && e.KeyChar <= '9') return;
 
             char separator = CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
-            if (e.KeyChar == separator && sender is AntdUI.Input box &&
-                (box.SelectionLength == (box.Text ?? string.Empty).Length || (box.Text ?? string.Empty).IndexOf(separator) < 0))
+            if (e.KeyChar == separator && sender is TextBox box &&
+                (box.SelectionLength == box.TextLength || box.Text.IndexOf(separator) < 0))
             {
                 return;
             }
@@ -1188,7 +1188,7 @@ namespace FlyDisk
         /// <summary>粘贴 / 输入法上屏出现非法字符时整段回退，避免把 "1e3" 静默改成别的数字</summary>
         private static void LimitTextChanged(RowView view)
         {
-            AntdUI.Input box = view.Limit;
+            TextBox box = view.Limit;
             if (IsLimitText(box.Text))
             {
                 view.LastValidLimit = box.Text;
@@ -1245,7 +1245,7 @@ namespace FlyDisk
                 UpdateDetails();
                 return;
             }
-            string volume = SelectedVolume(view.Volume);
+            string volume = view.Volume.SelectedItem as string ?? string.Empty;
             bool complete = view.Data.DiskIdentity.Length > 0 && volume.Length > 0 && view.Data.MaxBytes > 0;
             view.Data.Status = complete
                 ? (view.Data.Enabled ? view.Data.StatusEnabled : view.Data.StatusDisabled)
@@ -1422,7 +1422,7 @@ namespace FlyDisk
             {
                 _rowsPanel.ScrollControlIntoView(view.Container);
                 view.Disk.Focus();
-                view.Disk.ExpandDrop = true;
+                view.Disk.DroppedDown = true;
             }));
         }
 
@@ -1509,11 +1509,14 @@ namespace FlyDisk
                 return;
             }
 
+            view.Disk.BeginUpdate();
             view.Disk.Items.Clear();
             foreach (DiskChoice choice in _diskChoices) view.Disk.Items.Add(choice);
             DiskChoice? selected = _diskChoices.Find(c =>
                 string.Equals(c.Identity, row.DiskIdentity, StringComparison.Ordinal));
             view.Disk.SelectedIndex = selected != null ? view.Disk.Items.IndexOf(selected) : -1;
+            view.Disk.EndUpdate();
+
             view.Disk.Enabled = true;
             view.Volume.Enabled = true;
             view.Limit.ReadOnly = false;
@@ -1558,7 +1561,7 @@ namespace FlyDisk
                 if (!row.IsRecognized) continue;   // 未识别行不写配置
                 if (row.DiskIdentity.Length == 0) continue;   // 空行忽略
 
-                string volume = SelectedVolume(view.Volume);
+                string volume = view.Volume.SelectedItem as string ?? string.Empty;
                 TryReadLimit(view.Limit.Text, out decimal gib);
                 bool enabled = view.EnableBox.Checked;
 
@@ -1604,7 +1607,7 @@ namespace FlyDisk
                 foreach (RowView view in _rowViews)
                 {
                     if (!view.EnableBox.Checked) continue;   // 停用行的占用不参与可回收预算
-                    string volume = SelectedVolume(view.Volume);
+                    string volume = view.Volume.SelectedItem as string ?? string.Empty;
                     if (string.Equals(volume.TrimEnd('\\'), group.Key, StringComparison.OrdinalIgnoreCase))
                     {
                         used += view.Data.ActualBytes;
