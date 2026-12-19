@@ -911,5 +911,12 @@
   "main.msg.factoryResetState": "state.json: {0} (the old file is kept as state.json.old)",
   "main.msg.incompatibleL2DeleteFailed": "Failed to delete the following old-format L2 caches.\r\n\r\nThe program will exit: unless this is resolved, the corresponding disk will keep failing to start.\r\n\r\n{0}\r\n\r\nPlease check for file locks or permissions and try again.",
   "main.msg.legacyL2DeleteFailed": "Failed to delete the following obsolete L2 cache files.\r\n\r\nThe program will continue starting; these files are no longer used:\r\n\r\n{0}\r\n\r\nPlease check for file locks or permissions and delete them manually.",
+  "dialog.l2CapacityChanged": "L2 Cache Capacity Changed",
+  "main.msg.l2CapacityChanged": "{0}'s L2 cache was created with the previous capacity ({1}), while the configured capacity is now {2}.\r\n\r\nThis version does not keep caches across capacity changes: the old cache cannot be reused safely.\r\nClear and continue: delete this cache and start accumulating again with the new capacity.\r\nAbort startup: leave everything untouched.\r\n\r\nPlease choose one.",
+  "main.msg.l2LedgerDirty": "{0}'s L2 cache was not stopped normally last time (power loss / forced kill / crash); the ledger and container no longer match, so the cache cannot be trusted.\r\n\r\nClear and continue: delete this cache and start over.\r\nAbort startup: leave everything untouched and do not accelerate this time.\r\n\r\nPlease choose one.",
+  "main.msg.l2LedgerStale": "{0}'s L2 cache was previously marked stale (L2 was not enabled during that run), and writes during that period did not enter the cache.\r\n\r\nClear and continue: delete this cache and start over.\r\nAbort startup: leave everything untouched and do not accelerate this time.\r\n\r\nPlease choose one.",
+  "main.msg.l2LedgerOnline": "{0} was online at startup: it may have been modified by other programs or another machine since the last run, so the cached contents may no longer be valid.\r\n\r\nClear and continue: delete this cache and start over.\r\nAbort startup: leave everything untouched and do not accelerate this time.\r\n\r\nPlease choose one.",
+  "main.reason.capacityChanged": "capacity changed, user chose to clear and rebuild",
+  "main.log.abortedL2Ledger": "Startup aborted: L2 ledger unusable and user chose not to handle it (no remedial action taken).",
   "engine.disk.offlineFailedWithError": "Failed to take disk {0} offline: {1}"
 }

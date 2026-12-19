@@ -68,9 +68,6 @@ namespace FlyDisk.Engine
         private CacheService? _cache;
         private CachedPhysicalDisk? _disk;
 
-        /// <summary>本地会话开始时读到的 SMART 计数（用于停服时证明计数通道是活的；未读取时为 default）</summary>
-        private SmartCounterSnapshot _sourceCountersAtStart;
-
         /// <summary>
         /// 本次会话登录后新出现的克隆盘号（iSCSI 会话枚举出来的那些盘）。
         /// 用途：占用查询的选盘框标注"(加速中)"；强制停止后"重新联机"的守卫（同签名双盘）。
@@ -294,18 +291,13 @@ namespace FlyDisk.Engine
         /// 用户刚刚在「选择硬盘」里选定的那块盘。**每次启动都要重新选**（见 后续待办.md 第一节的"选盘时机"）——
         /// 配置里只留一个"上次的选择"用于默认选中，绝不作为启动依据。
         /// </param>
-        /// <param name="allowOnlineLedger">
-        /// **仅当用户在预检里明确选了「无视风险启动」时为 true**：允许在"盘原本联机"时装载 L2 账本。
-        /// 引擎不按设备类型自行放行，默认 false（见 AGENTS.md §2.3）。
-        /// </param>
-        public EngineResult Start(PhysicalDiskInfo target, bool allowOnlineLedger = false,
-            bool ledgerTrustEstablished = false)
+        public EngineResult Start(PhysicalDiskInfo target)
         {
             lock (_lifecycleLock)
             {
                 EngineResult pending = EnsureCleanupComplete();
                 if (!pending.Ok) return pending;
-                return StartLocalCore(target, allowOnlineLedger, ledgerTrustEstablished);
+                return StartLocalCore(target);
             }
         }
 
@@ -367,8 +359,7 @@ namespace FlyDisk.Engine
             return IsStopping ? EngineResult.Reject(Locale.T("engine.stop.pending")) : EngineResult.Success;
         }
 
-        private EngineResult StartLocalCore(PhysicalDiskInfo target, bool allowOnlineLedger = false,
-            bool ledgerTrustEstablished = false)
+        private EngineResult StartLocalCore(PhysicalDiskInfo target)
         {
             if (IsRunning) return EngineResult.Success;
 
@@ -385,10 +376,6 @@ namespace FlyDisk.Engine
             PhysicalDiskHandle device = PhysicalDiskHandle.Open(target.DiskNumber);
             _device = device;   // 先登记：异常路径上 StopCore 要靠它把盘恢复原状
 
-            // 会话起点读一次 SMART（此时盘已脱机、没有别人能写它）；停服时再读一次做活性对账
-            _sourceCountersAtStart = device.TryReadSmartCounters(out SmartCounterSnapshot startCounters)
-                ? startCounters
-                : default;
             try
             {
                 BlockGeometry geometry = _geometry ?? BlockGeometry.Minimal(target.BytesPerSector, target.SizeBytes);
@@ -397,8 +384,7 @@ namespace FlyDisk.Engine
                                             $"扇区 {target.BytesPerSector} B × {geometry.SectorsPerBlock} = {geometry.BlockSize} B/块" +
                                             $"（Slab {geometry.SlabBytes / 1024} KiB / {geometry.SlotsPerSlab} 槽）");
 
-                EngineResult result = RunWithSource(device,
-                    device.ToBlockSourceInfo(allowOnlineLedger, ledgerTrustEstablished));
+                EngineResult result = RunWithSource(device, device.ToBlockSourceInfo());
                 if (result.Ok)
                 {
                     StartSourceGuard();
@@ -934,19 +920,6 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 展示用：用本会话已持有的独占句柄读一次源盘 SMART 原始页。
-        ///
-        /// **只读、不改盘、不参与 L2 账本判据**（判据只认 <see cref="SmartCounterReader"/> 的 0xF1 计数）。
-        /// 主页温度卡片每 10 秒调一次；读不到（USB 桥不转发 SMART 等）返回 false，调用方显示"不可读"。
-        /// </summary>
-        public bool TryReadSmartPage(out byte[] page)
-        {
-            page = Array.Empty<byte>();
-            PhysicalDiskHandle? device = _device;
-            return device != null && device.TryReadSmartPage(out page);
-        }
-
-        /// <summary>
         /// 把**用户选定的那块本地盘**重新联机（等价于「磁盘管理 → 联机」），让它的卷与源盘符回到系统视野。
         ///
         /// 入参由界面给出——「重新联机源盘」菜单项复用了选盘对话框，只列脱机盘（见 后续待办.md 第十二节），
@@ -956,9 +929,7 @@ namespace FlyDisk.Engine
         /// 所以联机是一个**用户显式触发**的独立动作（见 <see cref="PhysicalDiskHandle.TryOnline"/>）。
         ///
         /// 联机后那份跨重启的 L2 账本会自动作废：下次启动 <see cref="PhysicalDiskHandle.Probe"/> 会读到该盘已联机
-        /// （<c>WasOnline = true</c>）⇒ <c>BlockSourceInfo.FromDisk</c> 标脏 ⇒ SsdCacheService 判其过期、要求校验。
-        /// **热插拔盘例外**：预检会多给一个「无视风险启动」，用户选了才放行（见 <see cref="BlockSourceInfo.AllowOnlineLedger"/>），
-        /// 所以对它们"联机"不必然等于"作废"。
+        /// （<c>WasOnline = true</c>）⇒ <c>BlockSourceInfo.FromDisk</c> 标脏 ⇒ SsdCacheService 判其过期、要求清空重建。
         /// 无需额外代码，界面只负责把这件事提前告诉用户。
         /// </summary>
         /// <returns>成功 <c>true</c>；失败 <c>false</c> 且 <paramref name="error"/> 给出可读原因（不抛，供界面直接展示）</returns>
@@ -1100,18 +1071,6 @@ namespace FlyDisk.Engine
             // ② 立刻关上 LUN 后端：库里 target 的命令队列**没有排空手段**，队列尾巴上的命令会在
             //    下面几步（关句柄、写账本）之后才被执行。让它们撞上"目标已停止"的 IO 错误，
             //    比让它们碰到已释放的句柄（ObjectDisposedException 会把工作线程带走）安全得多。
-            CacheStats? stats = null;
-            try
-            {
-                // 只要"本次会话有没有源盘 IO"，不要 DeviceDescription / 连接查询（停止中那两项没意义）
-                var counters = new CacheStats();
-                _cache?.FillSnapshot(counters);
-                counters.SsdCacheEnabled = _config.EnableSsdCache;
-                counters.WriteSectorsTotal = _disk?.WriteSectorsTotal ?? 0;
-                stats = counters;
-            }
-            catch { /* 统计读不到不影响停止 */ }
-
             _disk?.Close();
 
             CachedPhysicalDisk? disk = _disk;
@@ -1169,13 +1128,8 @@ namespace FlyDisk.Engine
             Volatile.Write(ref _cleanupPending, 1);
             try
             {
-                // 干净停止才写"源盘写入基线"（脏账本本来就不采信，写了也没人用）
-                L2SourceState? sourceState = commit == LedgerCommit.Clean && device != null
-                    ? BuildSourceState(device, cache, stats)
-                    : null;
-
                 cache?.FreezeForShutdown();
-                cache?.CommitLedger(commit, sourceState);
+                cache?.CommitLedger(commit);
             }
             catch (Exception ex)
             {
@@ -1255,57 +1209,6 @@ namespace FlyDisk.Engine
                 result = disk.DrainWrites();
             }
             return result;
-        }
-
-        /// <summary>
-        /// 干净停止时构造"源盘写入基线"：读一次 SMART，并用**本次会话的源盘 IO** 证明计数通道是活的。
-        /// 读不到 / 证明不了都返回 Unknown（下次启动回退原判据），**绝不影响停止流程**。
-        /// </summary>
-        private L2SourceState BuildSourceState(PhysicalDiskHandle device, CacheService? cache, CacheStats? stats)
-        {
-            if (!device.TryReadSmartCounters(out SmartCounterSnapshot stop) || !stop.Valid)
-            {
-                LogService.DebugFile("停服：读不到源盘 SMART 写入计数 ⇒ 下次启动按“无法判断”处理");
-                return L2SourceState.Unknown;
-            }
-
-            bool hadSourceIo = stats != null &&
-                (stats.WriteSectorsTotal > 0 ||
-                 (stats.SsdCacheEnabled ? stats.SsdMissBlocksTotal > 0 : stats.L1MissBlocksTotal > 0));
-            bool countersMoved = _sourceCountersAtStart.Valid &&
-                (stop.Written != _sourceCountersAtStart.Written || stop.Read != _sourceCountersAtStart.Read);
-            bool inheritedLive = cache?.LoadedSourceState.Live ?? false;
-
-            bool live;
-            if (countersMoved)
-            {
-                live = true;
-            }
-            else if (hadSourceIo)
-            {
-                // 有回源读写、计数却一动不动 ⇒ 桥返回的是静态表，不能采信
-                live = false;
-                LogService.DebugFile("停服：本次会话有源盘 IO 但 SMART 计数没有变化 ⇒ 该盘计数不可信");
-            }
-            else
-            {
-                live = inheritedLive;
-            }
-
-            L2SourceFlags flags = L2SourceFlags.Valid | L2SourceFlags.HasBaseline;
-            if (live) flags |= L2SourceFlags.Live;
-
-            LogService.DebugFile(
-                $"停服：SMART 写入计数 {stop.Written}、读取计数 {stop.Read}、通电 {stop.PowerCycles}、活性 {(live ? "已证明" : "未证明")}");
-
-            return new L2SourceState
-            {
-                LbaWritten = unchecked((long)stop.Written),
-                LbaRead = unchecked((long)stop.Read),
-                PowerCycles = stop.PowerCycles,
-                Flags = flags,
-                StopUtcTicks = DateTime.UtcNow.Ticks
-            };
         }
 
         #endregion

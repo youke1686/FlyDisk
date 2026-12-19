@@ -57,18 +57,13 @@ namespace FlyDisk.Engine
         /// <summary>
         /// **可移动设备**：总线是 USB / 1394 / SD / MMC，或介质本身可移动。
         ///
-        /// 这类盘可能被拔下来拿到别的电脑上用，而"是否被写过"本机完全无法判断 ⇒
-        /// **只要使用 L2，每次启动都必须校验**，不提供任何绕过（见 <see cref="BlockSourceInfo.IsRemovableDevice"/>）。
+        /// 这类盘可能被拔下来拿到别的电脑上用，而"是否被写过"本机完全无法判断。
         /// 注意判据**不看联机状态**：实测可移动盘接上后并不保证被自动联机。
         /// </summary>
         public bool IsRemovableDevice => RemovableMedia || BusType is 4 or 7 or 12 or 13;
 
         /// <summary>
         /// **热插拔盘**：不是可移动设备，但设备本身能在运行中拔下（典型是开了热插拔的 SATA 口）。
-        ///
-        /// 这类盘同样会失去"脱机"标记的跨重插保证，但把用户当作有专业基础的人：
-        /// 启动预检在"盘原本联机"时除校验 / 清空 / 中止之外，额外给「无视风险启动」
-        /// （<see cref="BlockSourceInfo.AllowOnlineLedger"/>）。
         /// </summary>
         public bool IsHotPlugDisk => !IsRemovableDevice && DeviceHotplug;
 
@@ -132,8 +127,7 @@ namespace FlyDisk.Engine
     ///
     /// **关闭时不自动联机**（2026-09-27 定下的口径）：盘归本程序管 ⇒ 程序没运行期间没人能写它
     /// ⇒ L2 账本（跨重启缓存）才敢直接采信。想看数据就再启动本程序并连接 iSCSI；
-    /// 要把盘还给系统则用「磁盘管理 → 联机」（那之后跨重启缓存会被判为过期而作废；
-    /// **热插拔盘例外**——它们可以靠用户明确选「无视风险启动」绕过，见 <see cref="PhysicalDiskInfo.IsHotPlugDisk"/>）。
+    /// 要把盘还给系统则用「磁盘管理 → 联机」（那之后跨重启缓存会被判为过期而作废）。
     /// 异常路径用 <see cref="RestoreAndClose"/> 把盘恢复原状，见其注释。
     ///
     /// 线程前提：读写的调用方是库的 target 工作线程（<c>SCSITarget</c> 每个 target 一个后台线程串行执行命令），
@@ -174,90 +168,8 @@ namespace FlyDisk.Engine
         public int BytesPerSector => Info.BytesPerSector;
 
         /// <summary>本块源的"身份与形状"（缓存层需要的那几项，见 <see cref="BlockSourceInfo"/>）</summary>
-        /// <param name="allowOnlineLedger">用户明确选了「无视风险启动」时才传 true（见 <see cref="BlockSourceInfo.AllowOnlineLedger"/>）</param>
-        public BlockSourceInfo ToBlockSourceInfo(bool allowOnlineLedger = false, bool ledgerTrustEstablished = false)
-            => BlockSourceInfo.FromDisk(Info, WasOnline, allowOnlineLedger, ledgerTrustEstablished);
-
-        /// <summary>
-        /// 用**当前句柄**读一次 SMART 累计写入计数。失败返回 false（桥 / 盘不支持，不是错误）。
-        /// 只应在停服 fence 之后调用（此时没有在途命令）。
-        /// </summary>
-        public bool TryReadSmartCounters(out SmartCounterSnapshot snapshot)
-        {
-            snapshot = default;
-            SafeFileHandle? handle = _handle;
-            if (handle == null || handle.IsInvalid || handle.IsClosed)
-            {
-                LogService.DebugFile($"Smart[disk {Info.DiskNumber}] handle invalid");
-                return false;
-            }
-            return SmartCounterReader.TryRead(handle, out snapshot, $"disk {Info.DiskNumber}");
-        }
-
-        /// <summary>
-        /// 用**当前独占句柄**读整页 SMART 原始数据（展示用：主页温度卡片 / SMART 信息窗口）。
-        /// 读不到返回 false（桥 / 盘不支持，不是错误）；**不抛异常、不重试**。
-        /// </summary>
-        public bool TryReadSmartPage(out byte[] page)
-        {
-            page = Array.Empty<byte>();
-            SafeFileHandle? handle = _handle;
-            if (handle == null || handle.IsInvalid || handle.IsClosed)
-            {
-                LogService.DebugFile($"SmartPage[disk {Info.DiskNumber}] handle invalid");
-                return false;
-            }
-            return SmartCounterReader.TryReadSmartPage(handle, out page, $"disk {Info.DiskNumber}");
-        }
-
-        /// <summary>
-        /// 只读探测：临时开一个句柄读 SMART 计数（盘可以处于联机或脱机状态，不改变盘的状态）。
-        /// 这几种 SMART IOCTL 都带 `FILE_READ_ACCESS | FILE_WRITE_ACCESS` 权限位，
-        /// **只读句柄一定会失败（Win32 5）**，所以直接按读写方式打开。
-        /// </summary>
-        public static bool TryReadSmartCounters(int diskNumber, out SmartCounterSnapshot snapshot)
-        {
-            snapshot = default;
-            if (diskNumber < 0) return false;
-
-            try
-            {
-                using SafeFileHandle probe = CreateDiskHandle(diskNumber, FileAccess.ReadWrite,
-                    FileShare.ReadWrite | FileShare.Delete);
-                return SmartCounterReader.TryRead(probe, out snapshot, $"disk {diskNumber}");
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"Smart[disk {diskNumber}] open failed: {ex.GetType().Name}: {ex.Message}");
-                snapshot = default;
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 只读探测：临时开一个句柄读**整页** SMART（SMART 信息窗口用）。
-        /// 与 <see cref="TryReadSmartCounters(int, out SmartCounterSnapshot)"/> 同口径：读写方式打开、不改变盘状态、
-        /// 不抛异常。加速中的盘处于独占状态，这条会失败——调用方应优先用会话引擎的
-        /// <see cref="TargetService.TryReadSmartPage"/>。
-        /// </summary>
-        public static bool TryProbeSmartPage(int diskNumber, out byte[] page)
-        {
-            page = Array.Empty<byte>();
-            if (diskNumber < 0) return false;
-
-            try
-            {
-                using SafeFileHandle probe = CreateDiskHandle(diskNumber, FileAccess.ReadWrite,
-                    FileShare.ReadWrite | FileShare.Delete);
-                return SmartCounterReader.TryReadSmartPage(probe, out page, $"disk {diskNumber}");
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"SmartPage[disk {diskNumber}] open failed: {ex.GetType().Name}: {ex.Message}");
-                page = Array.Empty<byte>();
-                return false;
-            }
-        }
+        public BlockSourceInfo ToBlockSourceInfo()
+            => BlockSourceInfo.FromDisk(Info, WasOnline);
 
         #region 打开与关闭
 
@@ -345,7 +257,7 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// **只读**打开（L2 校验用）：同样先确保整盘脱机（内容静止才谈得上比对），但句柄是
+        /// **只读**打开：同样先确保整盘脱机，但句柄是
         /// <c>GENERIC_READ</c> —— 这是**操作系统层面**的只读，即使调用方代码有 bug 也写不进去，
         /// 于是"只读扫描"这条路径不可能弄坏源盘。关闭时与 <see cref="Dispose"/> 一样**保持脱机**。
         ///
@@ -948,9 +860,8 @@ namespace FlyDisk.Engine
         /// **三条独立判定、全部列出**（以 ", " 连接）：一块盘常常同时踩中多条——本程序通常就装在系统盘上，
         /// 而系统盘几乎必然承载分页文件；只报第一条会让用户"修一条、重试、再撞下一条"。
         ///
-        /// 调用方是引擎启动校验（<c>TargetService.Validate</c>）与 L2 校验/修复（<c>L2Verify</c>），
-        /// 它们把返回值原样拼进"是{1}"的句子里。以前这条判据在这两处各写了一遍，L2 校验那次就漏掉了
-        /// （而它比启动更危险——启动失败什么都不会发生，校验漏了则可能真的把盘脱机），现已收敛到这一份。
+        /// 调用方是引擎启动校验（<c>TargetService.Validate</c>），
+        /// 它把返回值原样拼进"是{1}"的句子里。
         /// 「选择硬盘」对话框是唯一例外：它要带 ❌ 前缀逐条列，用的是同判据的另一套文案
         /// （<c>PickerForm.BlockReasons</c>）。
         /// </summary>

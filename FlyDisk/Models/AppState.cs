@@ -53,19 +53,6 @@ namespace FlyDisk.Models
         /// <summary>是否已确认**使用前请知悉**</summary>
         public bool WarningAccepted { get; set; }
 
-        /// <summary>
-        /// 是否已确认**风险绕过开关**的风险。删除 / 关闭 <c>AllowRiskBypass</c> 后会被清零，
-        /// 下次手动打开需要重新确认。
-        /// </summary>
-        public bool RiskBypassAccepted { get; set; }
-
-        /// <summary>W8.2-3：最近一次 L2 风险接受审计（仅追加记录最新一条，写入 state.json）。</summary>
-        public string LastL2RiskAcceptanceIdentity { get; set; } = string.Empty;
-        /// <summary>最近一次 L2 风险接受时间（UTC ISO 8601）。</summary>
-        public string LastL2RiskAcceptanceUtc { get; set; } = string.Empty;
-        /// <summary>最近一次 L2 风险接受的原因/风险事实文本。</summary>
-        public string LastL2RiskAcceptanceReason { get; set; } = string.Empty;
-
         /// <summary>W8.2-6：最近一次停止时被放弃的已确认写（双写冻结 / drain 超时强制停止）。</summary>
         public int LastDroppedBlocks { get; set; }
         public long LastDroppedBytes { get; set; }

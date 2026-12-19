@@ -69,21 +69,19 @@ namespace FlyDisk.Engine
     ///    ② 把盘接到另一台电脑或另一个操作系统上改写：本机 Windows 里那条"脱机属性"记录根本不会变。
     ///    这两类只能靠用户自觉规避（与 PrimoCache"离线修改"的免责口径一致）。
     ///
-    ///    **可移动设备 / 热插拔盘怎么处理，全在 UI 的启动前预检里**（2026-10-27）：
-    ///    可移动设备（USB / 1394 / SD / MMC）**每次启动都必须校验**；热插拔盘在"盘原本联机"时
-    ///    额外给「无视风险启动」（用户选它才把 <see cref="BlockSourceInfo.AllowOnlineLedger"/> 置真）；
-    ///    "上次没正常关服（身份戳不符）"对所有类型都**不给绕过**。本层只认这个授权标记，不按类型自行放行。
+    ///    **可移动设备 / 热插拔盘 / 内建盘的判据完全一致**：只按基础判据（盘原本脱机 + 账本属于本盘 + 干净）
+    ///    放行，其余一律由 UI 的启动前预检给出「清空重建 / 中止」（不再读 SMART 写入计数，也没有风险绕过入口）。
     ///
     /// 7. ★ **容器不是预分配的**（2026-10-11 起）：它在磁盘上只占"真正用到的部分"——启动时最多一个头部块，
     ///    随写入**按 Slab（64 MB = 16384 槽）整块增长**；扩展时用 `SetFileValidData` 免掉文件系统的零填充
     ///    （该卷不支持 VDL 语义 / 特权不可用 ⇒ 本会话门闩回退纯 `SetLength`；扩展失败只关"扩容"、**不停用 L2**）。
-    ///    容量变化（上次容器槽数 ≠ 本次配置）**缩放保留**、由 UI 在启动前确认。容器长度不再等于整容量，
-    ///    因此**只保证"覆盖已用到的槽"**。详见 `docs/L2容器按需增长与容量缩放_设计.md`。
+    ///    容量变化（上次容器槽数 ≠ 本次配置）不保留，按账本不自洽处理（由 UI 预检给出清空 / 中止）。
+    ///    容器长度不再等于整容量，因此**只保证"覆盖已用到的槽"**。
     ///
     /// 8. ★ **账本只有"装载"与"报错"两种结局，绝不静默重建**（2026-10-11 起，约定见 AGENTS.md §2.3）：
-    ///    凡是"要不要清掉 / 要不要校验 / 要不要缩放"的判定与询问**全部在 UI 的启动前预检里**
-    ///    （`Form1.PrepareL2BeforeStart`）——引擎只做加速。所以本层：**确实没有账本**（容器与索引都不存在）
-    ///    时新建空缓存；**其余任何不自洽**（文件不成对 / 不属于本盘 / 盘原本联机 / 身份戳不符）
+    ///    凡是"要不要清掉"的判定与询问**全部在 UI 的启动前预检里**（`Form1.PrepareL2BeforeStart`）
+    ///    ——引擎只做加速。所以本层：**确实没有账本**（容器与索引都不存在）时新建空缓存；
+    ///    **其余任何不自洽**（文件不成对 / 不属于本盘 / 盘原本联机 / 槽数不符 / 身份戳不符）
     ///    一律抛 <see cref="L2LedgerUnusableException"/> 终止启动，让用户看见、由预检去问怎么办。
     /// </summary>
     public sealed class SsdCacheService : IDisposable
@@ -199,7 +197,6 @@ namespace FlyDisk.Engine
         private FileStream? _lockFile;             // 单实例锁（两个实例同时写容器会把索引写坏）
         private long _containerId;                 // 容器身份戳（写在容器头部，也写进索引）
         private long _containerBytes;              // 容器**当前长度**（按需增长后不再等于"整容量"）
-        private L2SourceState _loadedSourceState;  // 上次干净停止时写下的源盘写入基线（装载时读出）
         private volatile bool _sfvdUnavailable;    // 门闩：该卷不支持 VDL 语义 / 特权不可用 ⇒ 本会话扩展不再免零填充
         private volatile bool _growthBlocked;      // 门闩：容器扩展失败（卷满）⇒ 本会话只停"扩容"，L2 继续服务已覆盖范围
 
@@ -247,22 +244,6 @@ namespace FlyDisk.Engine
         private long _loadMs;
         private long _lastFlushMs;
         private readonly bool _loadedFromDisk;
-
-        // ===== W9：append-only 元数据日志 + 检查点 =====
-        private L2LedgerLog? _log;
-        private long _checkpointLsn;
-        private bool _checkpointPending;
-        private long _dataBytesSinceBarrier;
-        private const long DefaultCheckpointThresholdBytes = 64L * 1024 * 1024;
-        private const int DataBarrierOpsThreshold = 4096;
-        /// <summary>测试用：覆盖检查点阈值（字节）；测试结束应恢复 null。</summary>
-        internal static long? CheckpointThresholdOverride;
-        /// <summary>测试用故障注入钩子：参数为阶段名（append/barrier/checkpoint/log-reset）。</summary>
-        internal static Action<string>? MetadataLogFaultHook;
-        /// <summary>W9 统计：本次载入重放的日志记录数、丢弃的损坏/尾部记录数。</summary>
-        public int ReplayedLogRecords { get; private set; }
-        public int DroppedLogTailRecords { get; private set; }
-        public long CheckpointLsn => _checkpointLsn;
 
         #endregion
 
@@ -370,71 +351,45 @@ namespace FlyDisk.Engine
                 bool containerReady = _containerBytes >= CONTAINER_HASH_LEN + 8 && TryReadContainerHeader(out previousId, out storedSlots);
 
                 bool loaded;
-                string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
                 if (!hadContainer && !hadIndex)
                 {
                     // **确实没有账本**：新建空缓存。这是引擎唯一允许"自动做"的动作——它不是回退，
-                    // 只是"首次使用"的正常路径。W9：同时建立 v5 检查点与空日志。
+                    // 只是"首次使用"的正常路径。
                     ResetToEmpty("缓存目录是空的（首次使用）");
-                    RotateContainerId();
-                    _generation = 1;
-                    _checkpointLsn = 0;
-                    WriteCheckpointInternal(L2LedgerState.Clean, L2SourceState.Unknown, _generation, 0, rotateLog: true);
-                    OpenLogForAppendOrThrow(new L2LogHeader
-                    {
-                        Generation = _generation, BaseLsn = 0, ContainerId = _containerId,
-                        DeviceIdentity = _deviceIdentity, BlockSize = _blockSize, SlotCount = _slotCount,
-                    }, createIfMissing: true);
-                    AppendSessionStartOrThrow();
                     loaded = false;
                 }
                 else
                 {
                     // **有账本就必须装得起来**：任何不自我一致一律**报错终止**，绝不静默重建。
+                    // 这些情形本该由 UI 的启动前预检先问清楚（清空 / 校验后保留）；走到这里说明
+                    // UI 与引擎看到的状态不一致（或有人绕过了 UI）——此时静默重建会让人不知不觉丢缓存，
+                    // 所以要报出来让人看见。
                     if (!containerReady || !hadIndex)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerPartial"));
 
                     // 账本可信判据（见类注释第 6 条）：只有当"打开这块盘时它原本就是脱机"时，
-                    // 才可能有人打包票说"上次运行之后没人写过它"。盘若是联机的，一律不采信。
-                    if (source.WasOnline && !source.AllowOnlineLedger)
+                    // 才可能有人打包票说"上次运行之后没人写过它"。盘若是联机的（用户手动联机过、
+                    // 或它去过别的机器），一律不采信——绝不能把陈旧块当数据返回。
+                    if (source.WasOnline)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedOnline"));
 
-                    // W8.2-3：已有账本必须有界面预检的可信确认（计数器匹配 / 校验通过）或显式风险接受。
-                    if (!source.LedgerTrustEstablished && !source.AllowOnlineLedger)
-                        throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerUntrustedUnproven"));
-
-                    int indexVersion = TryReadIndexFileVersion(indexPath);
-                    if (indexVersion == L2LedgerFormat.IndexVersionV4)
-                    {
-                        // 旧 v4：先按旧逻辑装载（要求状态 Clean、戳一致），随后一次性迁移到 v5。
-                        if (!TryLoadIndex(previousId, storedSlots))
-                            throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
-                        RotateContainerId();
-                        TruncateToUsedSlabs();
-                        _generation = _generation <= 0 ? 1 : _generation + 1;
-                        _checkpointLsn = 0;
-                        WriteCheckpointInternal(L2LedgerState.Clean, _loadedSourceState, _generation, 0, rotateLog: true);
-                        OpenLogForAppendOrThrow(new L2LogHeader
-                        {
-                            Generation = _generation, BaseLsn = 0, ContainerId = _containerId,
-                            DeviceIdentity = _deviceIdentity, BlockSize = _blockSize, SlotCount = _slotCount,
-                        }, createIfMissing: true);
-                        AppendSessionStartOrThrow();
-                        LogService.DebugFile("W9：v4 索引已迁移为 v5 检查点 + 日志");
-                        loaded = true;
-                    }
-                    else if (indexVersion == L2LedgerFormat.IndexVersion)
-                    {
-                        if (!TryLoadIndexV5(previousId, storedSlots))
-                            throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
-                        TruncateToUsedSlabs();
-                        loaded = true;
-                    }
-                    else
-                    {
+                    // 容量与配置必须一致：不再保留"按新容量缩放"，槽数不符按账本不自洽处理。
+                    if (storedSlots != _slotCount)
                         throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
-                    }
+
+                    // 身份戳必须对得上：每次开机都换戳 ⇒ 对不上就是"上次没正常关服"
+                    if (!TryLoadIndex(previousId))
+                        throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
+
+                    // 装载成功后把容器截到"覆盖最大已登记槽"的 Slab 边界（回收已淘汰高槽位占用的物理空间）；
+                    // 扩容不预扩——交给按需增长。
+                    TruncateToUsedSlabs();
+                    loaded = true;
                 }
+
+                // **开机留痕**（整个方案里唯一一处运行期落盘）：把身份戳换成新的并 FlushFileBuffers。
+                // 从此盘上那份旧索引的戳永远对不上 ⇒ 本次运行无论怎么改容器、无论怎么死，下次开机都不会误信它。
+                RotateContainerId();
 
                 _loadMs = Environment.TickCount64 - t0;
                 _loadedFromDisk = loaded;
@@ -442,7 +397,6 @@ namespace FlyDisk.Engine
                 LogService.DebugFile(
                     $"SSD 二级缓存 {(loaded ? "已载入" : "已新建")}：{_slotCount} 槽位（{(long)_slotCount * _blockSize / 1024 / 1024} MB / " +
                     $"{(long)_slotCount / _slotsPerSlab} Slab / 块 {_blockSize} B）" +
-                    (loaded && storedSlots != _slotCount ? $"，由上次 {storedSlots} 槽缩放而来" : "") +
                     $" / M={_mLimit} G={_ghostLimit}（保守门槛 {_fillingReserve} 空闲槽 / 保守线 {_conservativeOccupancy:P0}）/ 占用 {UsedSlots} 槽、空洞 {HoleSlots}" +
                     $" / 模式 {policy.Mode} / 顺序流 {(_streamBypass ? $"1/{_streamSampleEvery}" : "关")}" +
                     $" / 容器 {_containerBytes / 1024 / 1024} MB / 用时 {_loadMs} ms / 身份戳 0x{_containerId:X16}" +
@@ -705,7 +659,6 @@ namespace FlyDisk.Engine
 
             // ② 索引头：同样先看版本，再完整解析
             byte[] indexBuffer = new byte[INDEX_HEADER_SIZE];
-            int indexVersion;
             using (var fs = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 if (fs.Length < 8)
@@ -720,9 +673,8 @@ namespace FlyDisk.Engine
                     probe = new L2LedgerProbe { Status = L2LedgerStatus.Corrupt };
                     return true;
                 }
-                indexVersion = BitConverter.ToInt32(magicVersion, 4);
-                if ((indexVersion != INDEX_VERSION && indexVersion != L2LedgerFormat.IndexVersionV4) ||
-                    fs.Length < INDEX_HEADER_SIZE + 8)
+                int indexVersion = BitConverter.ToInt32(magicVersion, 4);
+                if (indexVersion != INDEX_VERSION || fs.Length < INDEX_HEADER_SIZE + 8)
                 {
                     probe = new L2LedgerProbe
                     {
@@ -748,104 +700,24 @@ namespace FlyDisk.Engine
                 L2LedgerState.Dirty => L2LedgerStatus.Dirty,
                 _ => L2LedgerStatus.Stale
             };
-            L2SourceState source = header.Source;
-            int logRecords = 0;
 
-            if (header.State == L2LedgerState.Stale)
+            // 索引里记的容器戳与容器头不一致 ⇒ 上次运行没有正常收尾（等价于脏）
+            if (status == L2LedgerStatus.Clean && header.ContainerId != container.ContainerId)
             {
-                status = L2LedgerStatus.Stale;
-            }
-            else if (indexVersion == L2LedgerFormat.IndexVersion)
-            {
-                if (header.ContainerId != container.ContainerId)
-                {
-                    status = L2LedgerStatus.Dirty;
-                }
-                else
-                {
-                    string logPath = Path.Combine(dir, L2LedgerFormat.LogFileName);
-                    if (File.Exists(logPath))
-                    {
-                        if (L2LedgerLog.TryReadFile(logPath, out L2LogHeader logHeader, out List<L2LogFrame> frames,
-                                out _, out _))
-                        {
-                            var expected = new L2LogHeader
-                            {
-                                Generation = header.Generation, BaseLsn = header.CheckpointLsn,
-                                ContainerId = container.ContainerId, DeviceIdentity = header.DeviceIdentity,
-                                BlockSize = header.BlockSize, SlotCount = header.SlotCount,
-                            };
-                            if (!L2LedgerLog.HeaderMatches(logHeader, expected))
-                            {
-                                status = L2LedgerStatus.Dirty;
-                            }
-                            else
-                            {
-                                logRecords = L2LedgerLog.CountOps(frames);
-                                if (frames.Count == 0)
-                                {
-                                    // 检查点头状态为准（干净停止后轮换空日志的情况）
-                                }
-                                else
-                                {
-                                    L2LogFrame last = frames[frames.Count - 1];
-                                    if (last.Kind == L2LogFrameKind.DirtyCommit)
-                                    {
-                                        status = L2LedgerStatus.Dirty;
-                                        source = L2SourceState.Unknown;
-                                    }
-                                    else if (last.Kind == L2LogFrameKind.CleanCommit)
-                                    {
-                                        status = L2LedgerStatus.Clean;
-                                        source = last.Source;
-                                    }
-                                    else
-                                    {
-                                        status = L2LedgerStatus.Recovered;
-                                        source = header.Source;
-                                    }
-                                }
-                            }
-                        }
-                        else
-                        {
-                            status = L2LedgerStatus.Dirty;
-                            source = L2SourceState.Unknown;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                // 旧 v4：索引戳与容器戳不一致 ⇒ 上次运行没有正常收尾（等价于脏）
-                if (status == L2LedgerStatus.Clean && header.ContainerId != container.ContainerId)
-                {
-                    status = L2LedgerStatus.Dirty;
-                }
+                status = L2LedgerStatus.Dirty;
             }
 
             probe = new L2LedgerProbe
             {
                 Status = status,
                 ContainerVersion = containerVersion,
-                IndexVersion = indexVersion,
+                IndexVersion = INDEX_VERSION,
                 StoredSlotCount = container.SlotCount,
                 StoredBlockBytes = container.BlockSize,
                 OwnerIdentity = container.DeviceIdentity,
                 ContainerId = container.ContainerId,
-                Source = source,
-                LogRecords = logRecords,
+                Source = header.Source
             };
-            return true;
-        }
-
-        /// <summary>只读取出账本里的源盘写入基线；账本不是 Clean 时返回 false。</summary>
-        public static bool TryReadSourceState(DiskConfig config, out L2SourceState state)
-        {
-            state = L2SourceState.Unknown;
-            if (!TryReadLedgerStatus(config, out L2LedgerProbe probe)) return false;
-            if (probe.Status != L2LedgerStatus.Clean && probe.Status != L2LedgerStatus.Recovered) return false;
-            state = probe.Source;
             return true;
         }
 
@@ -1042,10 +914,8 @@ namespace FlyDisk.Engine
 
             bool containerExists = File.Exists(containerPath);
             bool indexExists = File.Exists(indexPath);
-            string logPath = Path.Combine(full, L2LedgerFormat.LogFileName);
             long containerBytes = containerExists ? new FileInfo(containerPath).Length : 0;
             long indexBytes = indexExists ? new FileInfo(indexPath).Length : 0;
-            long logBytes = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
 
             L2LedgerProbe probe;
             try
@@ -1061,8 +931,7 @@ namespace FlyDisk.Engine
             bool recognized = probe.ContainerVersion == CONTAINER_VERSION;
             bool? lastClean = probe.Status switch
             {
-                // W9：Recovered 表示检查点+日志可恢复，仍按可信账本展示；真正启动前还要过源盘证据门。
-                L2LedgerStatus.Clean or L2LedgerStatus.Recovered => true,
+                L2LedgerStatus.Clean => true,
                 L2LedgerStatus.Dirty or L2LedgerStatus.Stale => false,
                 _ => null
             };
@@ -1084,7 +953,6 @@ namespace FlyDisk.Engine
                 IndexExists = indexExists,
                 ContainerBytes = containerBytes,
                 IndexBytes = indexBytes,
-                LogBytes = logBytes,
                 Recognized = recognized,
                 Status = probe.Status,
                 ContainerVersion = probe.ContainerVersion,
@@ -1142,8 +1010,6 @@ namespace FlyDisk.Engine
             return blocks.ToArray();
         }
 
-        /// <summary>装载时读到的源盘写入基线（UI 已据此判过；引擎只用它继承"活性已证明"标记）</summary>
-        public L2SourceState LoadedSourceState => _loadedSourceState;
         public long UsedSlots => Interlocked.Read(ref _usedSlots);
         public long FreeSlots => _freeCount;
         public long HoleSlots => Interlocked.Read(ref _holeSlots);
@@ -1269,8 +1135,6 @@ namespace FlyDisk.Engine
                 }
                 NoteAccessSlot(slot);
                 Interlocked.Increment(ref _writeBlocks);
-                AppendLog(L2LogOp.Update, slot, blockIndex, _slotFlags[slot], HashBlock(buffer, offset));
-                MaybeCheckpointPending();
                 return;
             }
 
@@ -1286,7 +1150,6 @@ namespace FlyDisk.Engine
             if (!seen && _freeCount < _fillingReserve) return;
 
             AdmitToM(blockIndex, buffer, offset, resurrect: seen);
-            MaybeCheckpointPending();
         }
 
         /// <summary>
@@ -1364,10 +1227,6 @@ namespace FlyDisk.Engine
             {
                 DiscardSlot(slot);   // 极端情况下的兜底：宁可放弃这一块，也不能留下"不在任何环上"的槽
             }
-            else
-            {
-                AppendLog(L2LogOp.Insert, slot, blockIndex, 0, HashBlock(buffer, offset));
-            }
         }
 
         /// <summary>写一个槽的数据（数据源只有托管缓冲：准入的唯一来源就是回源读到的整块）</summary>
@@ -1423,8 +1282,6 @@ namespace FlyDisk.Engine
                 return;
             }
             Interlocked.Increment(ref _writeUpdateBlocks);
-            AppendLog(L2LogOp.Update, slot, blockIndex, _slotFlags[slot], HashBlock(buffer, offset));
-            MaybeCheckpointPending();
         }
 
         #endregion
@@ -1460,9 +1317,7 @@ namespace FlyDisk.Engine
                 Interlocked.Decrement(ref _usedSlots);
                 Interlocked.Increment(ref _holeSlots);
                 Interlocked.Increment(ref _invalidatedBlocks);
-                AppendLog(L2LogOp.Invalidate, slot, blockIndex);
             }
-            MaybeCheckpointPending();
         }
 
         #endregion
@@ -1499,7 +1354,6 @@ namespace FlyDisk.Engine
             while (_mCount > 0 && secondChances-- > 0)
             {
                 int slot = PopRingM();
-                AppendLog(L2LogOp.RingPop, slot);
                 if (!SlotOccupied(slot))
                 {
                     RecycleHole(slot);
@@ -1512,19 +1366,14 @@ namespace FlyDisk.Engine
                     SetFreq(slot, (byte)(freq - 1));
                     if (PushRingM(slot))
                     {
-                        AppendLog(L2LogOp.RingPush, slot, 0, _slotFlags[slot]);
                         continue;   // 第二次机会
                     }
-                    long requeueBlock = _slotBlockIndex[slot];
                     DiscardSlot(slot);   // 环满（理论不可达）：只能真淘汰，保证不留下"不在环上"的槽
-                    AppendLog(L2LogOp.Discard, slot, requeueBlock);
                     Interlocked.Increment(ref _evictMBlocks);
                     return;
                 }
 
-                long evictedBlock = _slotBlockIndex[slot];
                 DiscardSlot(slot);   // M 的淘汰**不进 ghost**（与论文一致）
-                AppendLog(L2LogOp.Discard, slot, evictedBlock);
                 Interlocked.Increment(ref _evictMBlocks);
                 return;
             }
@@ -1533,13 +1382,7 @@ namespace FlyDisk.Engine
             if (_mCount > 0)
             {
                 int slot = PopRingM();
-                AppendLog(L2LogOp.RingPop, slot);
-                if (SlotOccupied(slot))
-                {
-                    long fallbackBlock = _slotBlockIndex[slot];
-                    DiscardSlot(slot);
-                    AppendLog(L2LogOp.Discard, slot, fallbackBlock);
-                }
+                if (SlotOccupied(slot)) DiscardSlot(slot);
                 else RecycleHole(slot);
                 Interlocked.Increment(ref _evictMBlocks);
             }
@@ -1790,8 +1633,8 @@ namespace FlyDisk.Engine
         }
 
         /// <summary>
-        /// 读容器头部并校验"是不是我们的容器"。**不再校验槽数**——允许与本次配置不同（容量缩放，见设计文档 §4 D6），
-        /// 容器里记的旧槽数经 <paramref name="storedSlotCount"/> 返回，仅供日志。
+        /// 读容器头部并校验"是不是我们的容器"。槽数经 <paramref name="storedSlotCount"/> 返回，
+        /// 由调用方与本次配置严格比对（一致才允许装载，不做缩放保留）。
         /// </summary>
         private bool TryReadContainerHeader(out long containerId, out int storedSlotCount)
         {
@@ -1807,7 +1650,7 @@ namespace FlyDisk.Engine
             if (header.BlockSize != _blockSize) return false;
             if (header.DeviceIdentity != _deviceIdentity) return false;   // 换了另一块盘 ⇒ 容器作废
 
-            storedSlotCount = header.SlotCount;   // 允许与本次配置不同（缩放）
+            storedSlotCount = header.SlotCount;
             containerId = header.ContainerId;
             return true;
         }
@@ -1854,175 +1697,50 @@ namespace FlyDisk.Engine
         /// （此刻可能还有命令在写它，而 `FileStream` 不是线程安全的），并且把身份戳写成与容器不符，
         /// 下次启动必然要求校验。见 docs/停机改造与占用查询_施工计划.md §5。
         /// </summary>
-        public void CommitLedger(LedgerCommit kind, L2SourceState? sourceState = null)
+        public void CommitLedger(LedgerCommit kind)
         {
             if (kind == LedgerCommit.None) return;
             if (_container == null || !_persistLedger) return;
 
-            long t0 = Environment.TickCount64;
-            bool dirty = kind == LedgerCommit.Dirty;
-            L2SourceState source = sourceState ?? L2SourceState.Unknown;
             try
             {
-                if (!dirty) _container.Flush(true);
-                if (_log != null && !_log.Faulted)
-                {
-                    if (!dirty)
-                    {
-                        if (!AppendControlLog(L2LogFrameKind.DataBarrier)) throw new IOException("metadata log append DataBarrier failed");
-                        if (!AppendControlLog(L2LogFrameKind.CleanCommit, source)) throw new IOException("metadata log append CleanCommit failed");
-                    }
-                    else
-                    {
-                        if (!AppendControlLog(L2LogFrameKind.DirtyCommit)) throw new IOException("metadata log append DirtyCommit failed");
-                    }
-                    if (!_log.Flush(true)) throw new IOException("metadata log flush failed");
-                    if (_log.Length >= CheckpointThresholdBytes)
-                    {
-                        WriteCheckpointInternal(dirty ? L2LedgerState.Dirty : L2LedgerState.Clean,
-                            dirty ? L2SourceState.Unknown : source, _generation + 1, _log.LastLsn,
-                            rotateLog: true, appendSessionStartAfterRotate: false);
-                    }
-                }
-                else
-                {
-                    // 没有日志（异常降级）：退回完整检查点，至少保留可校验状态。
-                    WriteCheckpointInternal(dirty ? L2LedgerState.Dirty : L2LedgerState.Clean,
-                        dirty ? L2SourceState.Unknown : source, _generation + 1, 0,
-                        rotateLog: false, appendSessionStartAfterRotate: false);
-                }
-                _lastFlushMs = Environment.TickCount64 - t0;
-                LogService.DebugFile($"Ssd 账本提交（W9 {(dirty ? "脏：未等到静止，下次启动要求校验" : "干净")}）：" +
-                    $"M {_mCount}、G {_ghostCount}、占用 {UsedSlots} 槽、代 {_generation}、日志 LSN {_checkpointLsn}、用时 {_lastFlushMs} ms");
+                WriteSnapshot(kind);
             }
             catch (Exception ex)
             {
                 LogService.DebugFile(
-                    $"SSD 二级缓存账本提交失败（本次运行不会被下次开机认可，缓存数据本身不受影响）：{ex.Message}");
-                if (_log != null && _log.Faulted) MarkLogFault(ex);
+                    $"SSD 二级缓存索引刷盘失败（本次运行不会被下次开机认可，缓存数据本身不受影响）：{ex.Message}");
             }
         }
 
-        private long CheckpointThresholdBytes => CheckpointThresholdOverride ?? DefaultCheckpointThresholdBytes;
-
-        private uint HashBlock(byte[] buffer, int offset)
-            => L2LedgerFormat.Hash32(buffer, offset, _blockSize);
-
-        private bool AppendLog(L2LogOp op, int slot = 0, long block = 0, byte flags = 0, uint dataHash = 0)
+        private void WriteSnapshot(LedgerCommit kind)
         {
-            if (_log == null) return true;
-            if (_log.Faulted) { MarkLogFault(new IOException("L2 metadata log already faulted")); return false; }
-            try
-            {
-                MetadataLogFaultHook?.Invoke("append");
-                if (!_log.AppendOp(op, slot, block, flags, dataHash))
-                {
-                    MarkLogFault(new IOException("L2 metadata log append failed"));
-                    return false;
-                }
-            }
-            catch (Exception ex)
-            {
-                MarkLogFault(ex);
-                return false;
-            }
-
-            _log.OpsSinceBarrier++;
-            if (op == L2LogOp.Insert || op == L2LogOp.Update) _dataBytesSinceBarrier += _blockSize;
-            if (_log.Length >= CheckpointThresholdBytes) _checkpointPending = true;
-            if (!_frozen &&
-                (_log.OpsSinceBarrier >= DataBarrierOpsThreshold || _dataBytesSinceBarrier >= 32L * 1024 * 1024))
-            {
-                CommitDataBarrier();
-            }
-            return true;
-        }
-
-        private bool AppendControlLog(L2LogFrameKind kind, L2SourceState source = default)
-        {
-            if (_log == null) return true;
-            if (_log.Faulted) { MarkLogFault(new IOException("L2 metadata log already faulted")); return false; }
-            try
-            {
-                MetadataLogFaultHook?.Invoke("append");
-                if (!_log.AppendControl(kind, source))
-                {
-                    MarkLogFault(new IOException("L2 metadata log append failed"));
-                    return false;
-                }
-                return true;
-            }
-            catch (Exception ex)
-            {
-                MarkLogFault(ex);
-                return false;
-            }
-        }
-
-        private void CommitDataBarrier()
-        {
-            if (_log == null || _log.Faulted || _container == null) return;
-            try
-            {
-                MetadataLogFaultHook?.Invoke("barrier");
-                _container.Flush(true);
-                if (!AppendControlLog(L2LogFrameKind.DataBarrier)) throw new IOException("metadata log append barrier failed");
-                if (!_log.Flush(true)) throw new IOException("metadata log flush barrier failed");
-                _log.OpsSinceBarrier = 0;
-                _dataBytesSinceBarrier = 0;
-                if (_log.Length >= CheckpointThresholdBytes) _checkpointPending = true;
-            }
-            catch (Exception ex)
-            {
-                MarkLogFault(ex);
-            }
-        }
-
-        private void MarkLogFault(Exception ex)
-        {
-            _persistLedger = false;
-            _failed = true;
-            LogService.DebugFile($"W9 元数据日志失败，已停用 L2 并作废本次账本（下次启动需要校验/清空）：{ex.Message}");
-            try { RotateContainerId(); } catch { }
-        }
-
-        private void MaybeCheckpointPending()
-        {
-            if (!_checkpointPending || _frozen || _log == null || _log.Faulted || _container == null || !_persistLedger) return;
-            _checkpointPending = false;
-            try
-            {
-                MetadataLogFaultHook?.Invoke("checkpoint");
-                _container.Flush(true);
-                WriteCheckpointInternal(L2LedgerState.Dirty, L2SourceState.Unknown, _generation + 1, _log.LastLsn,
-                    rotateLog: true, appendSessionStartAfterRotate: true);
-            }
-            catch (Exception ex)
-            {
-                MarkLogFault(ex);
-            }
-        }
-
-        private void WriteCheckpointInternal(L2LedgerState state, L2SourceState sourceState, long generation,
-            long checkpointLsn, bool rotateLog, bool appendSessionStartAfterRotate = false)
-        {
-            MetadataLogFaultHook?.Invoke("checkpoint");
             long t0 = Environment.TickCount64;
-            bool clean = state == L2LedgerState.Clean;
+            bool dirty = kind == LedgerCommit.Dirty;
+
+            // 1) 干净账本必须先把容器数据真正落盘——"正常关服"不等于"数据已在盘上"：数据还在系统写缓存里，
+            //    若之后机器掉电，账本就会指向盘上其实没有的块。
+            //    **脏账本刻意跳过这一步**：那条在途命令可能正在写容器，并发 Flush 会出错；
+            //    而这份账本本来就不可信，容器数据是否已落盘交给下次的逐块校验判定。
+            if (!dirty) _container!.Flush(true);
+
+            // 2) 环上跳过空洞：写出去的顺序 = 内存顺序去掉空洞，**相对顺序不变**
             int mCountWrite = 0;
             for (int i = 0; i < _mCount; i++)
             {
                 if (SlotOccupied(_mRing[(_mHead + i) % _mRing.Length])) mCountWrite++;
             }
             int usedSlotsWrite = (int)Interlocked.Read(ref _usedSlots);
+            long generation = Interlocked.Increment(ref _generation);
+
             string tempPath = Path.Combine(_dir, IndexTempFileName);
             string indexPath = Path.Combine(_dir, IndexFileName);
+
             using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
             {
                 var header = new L2IndexHeader
                 {
-                    Version = L2LedgerFormat.IndexVersion,
-                    State = state,
+                    State = dirty ? L2LedgerState.Dirty : L2LedgerState.Clean,
                     BlockSize = _blockSize,
                     SlotCount = _slotCount,
                     MCount = mCountWrite,
@@ -2030,17 +1748,17 @@ namespace FlyDisk.Engine
                     Generation = generation,
                     ContainerId = _containerId,
                     DeviceIdentity = _deviceIdentity,
-                    Source = clean ? sourceState : L2SourceState.Unknown,
-                    CheckpointLsn = checkpointLsn,
-                    LogVersion = L2LedgerFormat.LogVersion,
+                    // 减法版不再记录/比对源盘 SMART 写入基线，头部保留字段并固定置空
+                    Source = L2SourceState.Unknown
                 };
                 fs.Write(header.ToBytes(), 0, INDEX_HEADER_SIZE);
+
                 ulong bodyHash;
                 using (var body = new HashingStream(fs))
                 {
                     using (var bw = new BinaryWriter(body, Encoding.UTF8, leaveOpen: true))
                     {
-                        WriteRingV5(bw, _mRing, _mHead, _mCount);
+                        WriteRing(bw, _mRing, _mHead, _mCount);
                         for (int i = 0; i < _ghostCount; i++)
                         {
                             bw.Write(_ghostRing[(_ghostHead + i) % _ghostRing.Length]);
@@ -2048,45 +1766,32 @@ namespace FlyDisk.Engine
                     }
                     bodyHash = body.Hash;
                 }
+
                 byte[] trailer = new byte[8];
                 BitConverter.TryWriteBytes(trailer, bodyHash);
                 fs.Write(trailer, 0, trailer.Length);
-                fs.Flush(true);
             }
-            if (File.Exists(indexPath)) File.Replace(tempPath, indexPath, null);
-            else File.Move(tempPath, indexPath);
-            _generation = generation;
-            _checkpointLsn = checkpointLsn;
-            _checkpointPending = false;
-            _dataBytesSinceBarrier = 0;
-            if (rotateLog)
+
+            // 3) 原子替换：写到 index.tmp 再换名 ⇒ 任何时刻 index.bin 都是完整的一份
+            if (File.Exists(indexPath))
             {
-                MetadataLogFaultHook?.Invoke("log-reset");
-                _log?.Dispose();
-                _log = null;
-                var h = new L2LogHeader
-                {
-                    Generation = generation, BaseLsn = checkpointLsn, ContainerId = _containerId,
-                    DeviceIdentity = _deviceIdentity, BlockSize = _blockSize, SlotCount = _slotCount,
-                };
-                string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
-                if (!L2LedgerLog.ResetLogFile(logPath, h, out string err))
-                    throw new IOException("L2 log reset failed: " + err);
-                if (!L2LedgerLog.TryOpenAppend(logPath, h, out L2LedgerLog? log, out string openErr) || log == null)
-                    throw new IOException("L2 log reopen failed: " + openErr);
-                _log = log;
-                if (appendSessionStartAfterRotate)
-                {
-                    if (!_log.AppendControl(L2LogFrameKind.SessionStart)) throw new IOException("L2 log SessionStart failed");
-                    if (!_log.Flush(false)) throw new IOException("L2 log flush SessionStart failed");
-                }
+                File.Replace(tempPath, indexPath, null);
             }
+            else
+            {
+                File.Move(tempPath, indexPath);
+            }
+
             _lastFlushMs = Environment.TickCount64 - t0;
-            LogService.DebugFile($"Ssd 检查点已刷盘（W9 {(clean ? "干净" : state.ToString())}）：M {mCountWrite}、" +
-                $"G {_ghostCount}、占用 {usedSlotsWrite} 槽、代 {generation}、LSN {checkpointLsn}、用时 {_lastFlushMs} ms");
+            LogService.DebugFile($"Ssd 索引已刷盘（{(dirty ? "脏：未等到静止，下次启动要求校验" : "干净")}）：M {mCountWrite}、" +
+                $"G {_ghostCount}、占用 {usedSlotsWrite} 槽、代 {generation}、用时 {_lastFlushMs} ms");
         }
 
-        private void WriteRingV5(BinaryWriter bw, int[] ring, int head, int count)
+        /// <summary>
+        /// 写一个 FIFO 环：每个有效条目 = (槽号, 全局块号, 标志位)。**空洞压缩掉**，相对顺序不变。
+        /// 阶段一这里还要写"文件 id + 文件内块号 + 全部文件表"，块设备下整个文件表都消失了。
+        /// </summary>
+        private void WriteRing(BinaryWriter bw, int[] ring, int head, int count)
         {
             for (int i = 0; i < count; i++)
             {
@@ -2098,49 +1803,11 @@ namespace FlyDisk.Engine
             }
         }
 
-        private static int TryReadIndexFileVersion(string indexPath)
-        {
-            try
-            {
-                using var fs = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (fs.Length < 8) return 0;
-                byte[] head = new byte[8];
-                fs.ReadExactly(head, 0, 8);
-                if (BitConverter.ToUInt32(head, 0) != L2LedgerFormat.IndexMagic) return 0;
-                return BitConverter.ToInt32(head, 4);
-            }
-            catch { return 0; }
-        }
-
-        private void OpenLogForAppendOrThrow(L2LogHeader expected, bool createIfMissing)
-        {
-            if (_log != null)
-            {
-                if (!L2LedgerLog.HeaderMatches(_log.Header, expected))
-                    throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
-                return;
-            }
-            string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
-            if (createIfMissing || !File.Exists(logPath))
-            {
-                if (!L2LedgerLog.ResetLogFile(logPath, expected, out string err))
-                    throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent") + " (" + err + ")");
-            }
-            if (!L2LedgerLog.TryOpenAppend(logPath, expected, out L2LedgerLog? log, out string error) || log == null)
-                throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent") + " (" + error + ")");
-            _log = log;
-        }
-
-        private void AppendSessionStartOrThrow()
-        {
-            if (_log == null || !_log.AppendControl(L2LogFrameKind.SessionStart) || !_log.Flush(true))
-                throw new L2LedgerUnusableException(Locale.T("engine.l2.ledgerInconsistent"));
-        }
-        /// <summary>W8.2-10（C-5）：装载时有效槽数上限取配置槽数与容器头槽数的较小值。</summary>
-        internal static int EffectiveSlotCountForLoad(int configSlotCount, int containerSlotCount)
-            => containerSlotCount > 0 ? Math.Min(configSlotCount, containerSlotCount) : configSlotCount;
-
-        private bool TryLoadIndex(long containerId, int containerSlotCount = 0)
+        /// <summary>
+        /// 加载索引。**任何不自洽一律返回 false**——缓存可以丢，但绝不能
+        /// 拿着半截索引去服务读请求。
+        /// </summary>
+        private bool TryLoadIndex(long containerId)
         {
             string indexPath = Path.Combine(_dir, IndexFileName);
             if (!File.Exists(indexPath)) return false;
@@ -2154,8 +1821,7 @@ namespace FlyDisk.Engine
                 fs.ReadExactly(header, 0, INDEX_HEADER_SIZE);
 
                 if (!L2IndexHeader.TryRead(header, out L2IndexHeader h)) return false;
-                if (h.Version != L2LedgerFormat.IndexVersionV4) return false;
-                if (h.BlockSize != _blockSize || h.SlotCount <= 0) return false;
+                if (h.BlockSize != _blockSize || h.SlotCount != _slotCount) return false;
                 if (h.ContainerId != containerId) return false;   // 容器被重建过（例如只删了 cache.dat）
                 if (h.State != L2LedgerState.Clean) return false; // 脏 / 失效账本一律交给预检
                 if (h.DeviceIdentity != _deviceIdentity) return false;
@@ -2164,38 +1830,26 @@ namespace FlyDisk.Engine
                 int ghostCount = h.GhostCount;
                 long generation = h.Generation;
 
-                // **计数用头部值做 sanity 上界**（头部有 hash 校验、可信）：容量缩放后不能再拿当前数组长度当界，
-                // 否则损坏文件里一个巨大的计数会变成长时间循环 / _ghostSet 膨胀（见设计文档 §5 D6）。
-                if (mCount < 0 || mCount > h.SlotCount) return false;
-                if (ghostCount < 0 || ghostCount > (long)h.SlotCount * 4) return false;
-
-                _loadedSourceState = h.Source;
+                // **计数用头部值做 sanity 上界**（头部有 hash 校验、可信）：
+                // 防止损坏文件里一个巨大的计数变成长时间循环 / _ghostSet 膨胀。
+                if (mCount < 0 || mCount > _slotCount) return false;
+                if (ghostCount < 0 || ghostCount > _ghostLimit) return false;
 
                 // 每个槽（下标）只能出现一次，且必须与环上的块号对得上。
                 // 最危险的形态是"块索引指向的槽不在环上"——那个槽会被当成空闲复用，旧条目就会读到别人的数据。
                 bool[] ringed = new bool[_slotCount];
-                // W8.2-10（C-5）：容器头记的槽数若比本次配置小，装载时按更小的那个再夹一次，
-                // 防止校验丢弃的越界正文条目在容量调大后被重新载入（首次读会越界）。
-                int effectiveSlotCount = EffectiveSlotCountForLoad(_slotCount, containerSlotCount);
                 int registered = 0;
-                int dropped = 0;   // 超出本次容量的旧槽条目（缩容时丢弃）
 
                 using (var body = new HashingStream(fs))
                 {
                     using (var br = new BinaryReader(body, Encoding.UTF8, leaveOpen: true))
                     {
-                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, effectiveSlotCount,
-                                ringed, ref registered, ref dropped))
+                        if (!ReadRing(br, _mRing, ref _mHead, ref _mCount, mCount, ringed, ref registered))
                             return false;
 
-                        // ghost：超出新上限的部分丢弃，**保留较新的那批**（跳过最老的，与 FIFO 语义一致）；
-                        // 新上限为 0 时一条都不留（否则会写下 ghostCount>ghostLimit 的账本，下次装载被 sanity 拦掉）
-                        int ghostKeep = Math.Max(0, Math.Min(ghostCount, _ghostLimit));
-                        int ghostSkip = ghostCount - ghostKeep;
                         for (int i = 0; i < ghostCount; i++)
                         {
                             long blockIndex = br.ReadInt64();
-                            if (i < ghostSkip) continue;
                             _ghostRing[(_ghostHead + _ghostCount) % _ghostRing.Length] = blockIndex;
                             _ghostCount++;
                             _ghostSet.Add(blockIndex);
@@ -2208,9 +1862,9 @@ namespace FlyDisk.Engine
                     if (BitConverter.ToUInt64(trailer, 0) != bodyHash) return false;
                 }
 
-                // 交叉校验：① "登记 + 丢弃"必须等于头部记的条目数（缩容丢掉的也计入）；
+                // 交叉校验：① 登记数必须等于头部记的条目数；
                 //            ② 块索引的条目数必须等于登记数（两者都从同一批环条目重建，不等说明正文被改过）
-                if (registered + dropped != mCount) return false;
+                if (registered != mCount) return false;
                 if (_blocksByIndex.Count != registered) return false;
 
                 // 未出现在任何环上的槽 ⇒ 空闲。**降序压栈 ⇒ PopFree 升序出槽**（文件从头连续增长，见 §4 D3）
@@ -2220,12 +1874,6 @@ namespace FlyDisk.Engine
                     if (!ringed[slot]) _freeStack[_freeCount++] = slot;
                 }
                 Interlocked.Exchange(ref _usedSlots, registered);
-
-                if (dropped > 0)
-                {
-                    LogService.DebugFile(
-                        $"Ssd 索引载入：容量缩放丢弃 {dropped} 个超出新容量的槽条目（保留 {registered} 个）");
-                }
 
                 LogService.DebugFile($"Ssd 索引载入成功：代 {generation}、容器 id=0x{containerId:X16}");
                 _generation = generation;   // 代次跨运行延续（纯诊断，用于确认"第 N 次正常关服留下了账本"）
@@ -2238,309 +1886,9 @@ namespace FlyDisk.Engine
             }
         }
 
-        private bool TryLoadIndexV5(long containerId, int containerSlotCount = 0)
-        {
-            string indexPath = Path.Combine(_dir, IndexFileName);
-            if (!File.Exists(indexPath)) return false;
-            try
-            {
-                using var fs = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
-                if (fs.Length < INDEX_HEADER_SIZE + 8) return false;
-                byte[] headerBytes = new byte[INDEX_HEADER_SIZE];
-                fs.ReadExactly(headerBytes, 0, INDEX_HEADER_SIZE);
-                if (!L2IndexHeader.TryRead(headerBytes, out L2IndexHeader h)) return false;
-                if (h.Version != L2LedgerFormat.IndexVersion) return false;
-                if (h.LogVersion != L2LedgerFormat.LogVersion) return false;
-                if (h.State == L2LedgerState.Stale) return false;
-                if (h.BlockSize != _blockSize || h.SlotCount <= 0) return false;
-                if (h.ContainerId != containerId) return false;
-                if (h.DeviceIdentity != _deviceIdentity) return false;
-                int mCount = h.MCount;
-                int ghostCount = h.GhostCount;
-                if (mCount < 0 || mCount > h.SlotCount) return false;
-                if (ghostCount < 0 || ghostCount > (long)h.SlotCount * 4) return false;
-                _loadedSourceState = h.Source;
-                _generation = h.Generation;
-                _checkpointLsn = h.CheckpointLsn;
-                int effectiveSlotCount = EffectiveSlotCountForLoad(_slotCount, containerSlotCount);
-                bool[] ringed = new bool[_slotCount];
-                int registered = 0, dropped = 0;
-                ulong bodyHash;
-                using (var body = new HashingStream(fs))
-                {
-                    using (var br = new BinaryReader(body, Encoding.UTF8, leaveOpen: true))
-                    {
-                        for (int i = 0; i < mCount; i++)
-                        {
-                            int slot = br.ReadInt32();
-                            long block = br.ReadInt64();
-                            byte flags = br.ReadByte();
-                            if (slot < 0) return false;
-                            if (block < 0) continue;
-                            if (slot >= effectiveSlotCount) { dropped++; continue; }
-                            if (ringed[slot]) return false;
-                            ringed[slot] = true;
-                            if (_slotBlockIndex[slot] >= 0) return false;
-                            _slotBlockIndex[slot] = block;
-                            _slotFlags[slot] = flags;
-                            if (!_blocksByIndex.TryAdd(block, slot)) return false;
-                            _mRing[_mCount++] = slot;
-                            registered++;
-                        }
-                        int ghostKeep = Math.Max(0, Math.Min(ghostCount, _ghostLimit));
-                        int ghostSkip = ghostCount - ghostKeep;
-                        for (int i = 0; i < ghostCount; i++)
-                        {
-                            long blockIndex = br.ReadInt64();
-                            if (i < ghostSkip) continue;
-                            _ghostRing[(_ghostHead + _ghostCount) % _ghostRing.Length] = blockIndex;
-                            _ghostCount++;
-                            _ghostSet.Add(blockIndex);
-                        }
-                    }
-                    bodyHash = body.Hash;
-                    byte[] trailer = new byte[8];
-                    fs.ReadExactly(trailer, 0, 8);
-                    if (BitConverter.ToUInt64(trailer, 0) != bodyHash) return false;
-                }
-                if (registered + dropped != mCount) return false;
-                if (_blocksByIndex.Count != registered) return false;
-                _mHead = 0;
-                Interlocked.Exchange(ref _usedSlots, registered);
-                _holeSlots = 0;
-
-                string logPath = Path.Combine(_dir, L2LedgerFormat.LogFileName);
-                var expectedHeader = new L2LogHeader
-                {
-                    Generation = h.Generation, BaseLsn = h.CheckpointLsn, ContainerId = containerId,
-                    DeviceIdentity = _deviceIdentity, BlockSize = _blockSize, SlotCount = h.SlotCount,
-                };
-                if (File.Exists(logPath))
-                {
-                    if (!L2LedgerLog.TryReadFile(logPath, out L2LogHeader logHeader, out List<L2LogFrame> frames,
-                            out long validLength, out string readError))
-                    {
-                        LogService.DebugFile($"W9 日志读取失败：{readError}");
-                        return false;
-                    }
-                    if (!L2LedgerLog.HeaderMatches(logHeader, expectedHeader))
-                    {
-                        LogService.DebugFile("W9 日志头与检查点不匹配");
-                        return false;
-                    }
-                    if (frames.Count == 0)
-                    {
-                        if (h.State == L2LedgerState.Dirty) return false;
-                    }
-                    else
-                    {
-                        L2LogFrame lastFrame = frames[frames.Count - 1];
-                        if (lastFrame.Kind == L2LogFrameKind.DirtyCommit) return false;
-                        ReplayedLogRecords = L2LedgerLog.CountOps(frames);
-                        if (!ApplyLogRecords(frames, effectiveSlotCount)) return false;
-                    }
-                    OpenLogForAppendOrThrow(expectedHeader, createIfMissing: false);
-                    AppendSessionStartOrThrow();
-                }
-                else
-                {
-                    if (h.State == L2LedgerState.Dirty) return false;
-                    OpenLogForAppendOrThrow(expectedHeader, createIfMissing: true);
-                    AppendSessionStartOrThrow();
-                }
-                // 重建空闲栈（非环上的槽才是空闲）并重算空洞
-                _freeCount = 0;
-                var ringedFinal = new bool[_slotCount];
-                for (int i = 0; i < _mCount; i++)
-                {
-                    int slot = _mRing[(_mHead + i) % _mRing.Length];
-                    if (slot < 0 || slot >= _slotCount || ringedFinal[slot]) return false;
-                    ringedFinal[slot] = true;
-                }
-                long holes = 0, used = 0;
-                for (int slot = 0; slot < _slotCount; slot++)
-                {
-                    if (_slotBlockIndex[slot] >= 0) used++;
-                    else if (ringedFinal[slot]) holes++;
-                }
-                for (int slot = _slotCount - 1; slot >= 0; slot--)
-                {
-                    if (!ringedFinal[slot])
-                    {
-                        if (_slotBlockIndex[slot] >= 0) return false;
-                        _freeStack[_freeCount++] = slot;
-                    }
-                }
-                if (used != _blocksByIndex.Count) return false;
-                Interlocked.Exchange(ref _usedSlots, used);
-                _holeSlots = holes;
-                LogService.DebugFile($"W9 索引载入成功：代 {_generation}、容器 id=0x{containerId:X16}、LSN {_checkpointLsn}、" +
-                    $"重放 {ReplayedLogRecords} 条、占用 {used} 槽、空洞 {holes}");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"W9 索引载入失败：{ex.GetType().Name} {ex.Message}");
-                return false;
-            }
-        }
-
-        private bool ApplyLogRecords(List<L2LogFrame> frames, int effectiveSlotCount)
-        {
-            var inRing = new bool[_slotCount];
-            for (int i = 0; i < _mCount; i++)
-            {
-                int slot = _mRing[(_mHead + i) % _mRing.Length];
-                if (slot < 0 || slot >= _slotCount) return false;
-                inRing[slot] = true;
-            }
-            var tailHashes = new Dictionary<int, uint>();
-            long used = Interlocked.Read(ref _usedSlots);
-            long holes = _holeSlots;
-            void ClearSlotMapping(int slot, bool makeHole)
-            {
-                long b = _slotBlockIndex[slot];
-                if (b >= 0)
-                {
-                    if (_blocksByIndex.TryGetValue(b, out int mapped) && mapped == slot) _blocksByIndex.Remove(b);
-                    _slotBlockIndex[slot] = -1;
-                    _slotFlags[slot] = 0;
-                    used--;
-                    if (makeHole) holes++;
-                }
-            }
-            foreach (L2LogFrame frame in frames)
-            {
-                if (frame.Lsn <= _checkpointLsn) continue;
-                if (frame.Kind == L2LogFrameKind.DataBarrier)
-                {
-                    tailHashes.Clear();
-                    continue;
-                }
-                if (frame.Kind != L2LogFrameKind.OpBatch) continue;
-                foreach (L2LogOpData op in frame.Ops)
-                {
-                    switch (op.Op)
-                    {
-                        case L2LogOp.Insert:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount || op.Block < 0) return false;
-                            if (inRing[slot] || _slotBlockIndex[slot] >= 0) return false;
-                            if (_blocksByIndex.ContainsKey(op.Block)) return false;
-                            _slotBlockIndex[slot] = op.Block;
-                            _slotFlags[slot] = op.Flags;
-                            _blocksByIndex[op.Block] = slot;
-                            inRing[slot] = true;
-                            if (_mCount >= _mRing.Length) return false;
-                            _mRing[(_mHead + _mCount) % _mRing.Length] = slot;
-                            _mCount++;
-                            used++;
-                            if (op.DataHash != 0) tailHashes[slot] = op.DataHash;
-                            break;
-                        }
-                        case L2LogOp.Update:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount) return false;
-                            if (_slotBlockIndex[slot] != op.Block) return false;
-                            _slotFlags[slot] = op.Flags;
-                            if (op.DataHash != 0) tailHashes[slot] = op.DataHash;
-                            break;
-                        }
-                        case L2LogOp.Invalidate:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount) return false;
-                            if (_slotBlockIndex[slot] != op.Block) return false;
-                            _blocksByIndex.Remove(op.Block);
-                            _slotBlockIndex[slot] = -1;
-                            _slotFlags[slot] = 0;
-                            used--;
-                            holes++;
-                            tailHashes.Remove(slot);
-                            break;
-                        }
-                        case L2LogOp.RingPop:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount) return false;
-                            if (_mCount <= 0) return false;
-                            int expectedSlot = _mRing[_mHead];
-                            if (expectedSlot != slot) return false;
-                            _mHead = (_mHead + 1) % _mRing.Length;
-                            _mCount--;
-                            inRing[slot] = false;
-                            if (_slotBlockIndex[slot] < 0) holes--;
-                            break;
-                        }
-                        case L2LogOp.RingPush:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount) return false;
-                            if (inRing[slot]) return false;
-                            if (_slotBlockIndex[slot] < 0) return false;
-                            _slotFlags[slot] = op.Flags;
-                            if (_mCount >= _mRing.Length) return false;
-                            _mRing[(_mHead + _mCount) % _mRing.Length] = slot;
-                            _mCount++;
-                            inRing[slot] = true;
-                            break;
-                        }
-                        case L2LogOp.Discard:
-                        {
-                            int slot = op.Slot;
-                            if (slot < 0 || slot >= effectiveSlotCount) return false;
-                            if (_slotBlockIndex[slot] < 0 || inRing[slot]) return false;
-                            long b = _slotBlockIndex[slot];
-                            if (_blocksByIndex.TryGetValue(b, out int mapped) && mapped == slot) _blocksByIndex.Remove(b);
-                            _slotBlockIndex[slot] = -1;
-                            _slotFlags[slot] = 0;
-                            used--;
-                            tailHashes.Remove(slot);
-                            break;
-                        }
-                        default:
-                            return false;
-                    }
-                }
-            }
-            // 仅校验最后一个 DataBarrier 之后涉及的数据块（尾部有界），失败按 miss 丢弃，不返回错误数据。
-            if (tailHashes.Count > 0 && _container != null)
-            {
-                byte[] buf = new byte[_blockSize];
-                foreach (var kv in tailHashes)
-                {
-                    int slot = kv.Key;
-                    if (_slotBlockIndex[slot] < 0) continue;
-                    bool ok = false;
-                    try
-                    {
-                        long offset = (long)(slot + 1) * _blockSize;
-                        if (offset + _blockSize <= _container.Length)
-                        {
-                            _container.Position = offset;
-                            _container.ReadExactly(buf, 0, _blockSize);
-                            ok = L2LedgerFormat.Hash32(buf, 0, _blockSize) == kv.Value;
-                        }
-                    }
-                    catch { ok = false; }
-                    if (!ok)
-                    {
-                        bool makeHole = inRing[slot];
-                        ClearSlotMapping(slot, makeHole);
-                        DroppedLogTailRecords++;
-                    }
-                }
-            }
-            Interlocked.Exchange(ref _usedSlots, used);
-            _holeSlots = holes;
-            return true;
-        }
         /// <summary>读一个 FIFO 环：按 (槽号, 全局块号, 标志位) 逐条重建块索引；空洞（块号 &lt; 0）压缩掉</summary>
         private bool ReadRing(BinaryReader br, int[] ring, ref int head, ref int count, int entryCount,
-            int effectiveSlotCount,
-            bool[] ringed, ref int registered, ref int dropped)
+            bool[] ringed, ref int registered)
         {
             int read = 0;
             for (int i = 0; i < entryCount; i++)
@@ -2549,11 +1897,8 @@ namespace FlyDisk.Engine
                 long blockIndex = br.ReadInt64();
                 byte flags = br.ReadByte();
 
-                if (slot < 0) return false;
+                if (slot < 0 || slot >= _slotCount) return false;
                 if (blockIndex < 0) continue;               // 空洞：不入环，槽位保持空闲
-
-                // **容量缩放**：旧账本里超出本次容量的槽一律丢弃（其余原槽位不动，相对顺序不变）
-                if (slot >= effectiveSlotCount) { dropped++; continue; }
 
                 if (ringed[slot]) return false;             // 同一个槽不能同时出现在两个环上
                 ringed[slot] = true;
@@ -2652,8 +1997,6 @@ namespace FlyDisk.Engine
         /// </summary>
         public void Release()
         {
-            try { _log?.Dispose(); } catch { }
-            _log = null;
             try { _container?.Dispose(); }
             catch (Exception ex)
             {
@@ -2836,8 +2179,6 @@ namespace FlyDisk.Engine
         public bool IndexExists { get; init; }
         public long ContainerBytes { get; init; }
         public long IndexBytes { get; init; }
-        /// <summary>W9：append-only 元数据日志当前字节数（不含临时文件）。</summary>
-        public long LogBytes { get; init; }
 
         /// <summary>容器头的 magic / version / 校验和都通过 = 确实是本程序的容器（否则是无法识别的残留）</summary>
         public bool Recognized { get; init; }
@@ -2875,6 +2216,6 @@ namespace FlyDisk.Engine
         /// <summary>是否是配置里**当前**使用的那个缓存目录</summary>
         public bool IsConfigured { get; init; }
 
-        public long TotalBytes => ContainerBytes + IndexBytes + LogBytes;
+        public long TotalBytes => ContainerBytes + IndexBytes;
     }
 }

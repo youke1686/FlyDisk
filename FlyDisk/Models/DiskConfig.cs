@@ -185,15 +185,6 @@ namespace FlyDisk.Models
         public bool EnableAutoIscsiLogin { get; set; } = true;
 
         /// <summary>
-        /// **隐藏开关**：是否在"账本不可信"的提示里额外显示「无视风险启动」。
-        ///
-        /// 默认 false，界面**不提供**打开入口——必须手动编辑 config.json 才能开启；
-        /// 开启后首次启动还会弹一次风险确认（见 <c>RiskBypassForm</c>）。
-        /// 只对"盘启动时联机 / 计数变化 / 计数不可读"生效，不覆盖"上次没正常关服"。
-        /// </summary>
-        public bool AllowRiskBypass { get; set; }
-
-        /// <summary>
         /// **隐藏开关（W8.1）**：是否启用并行 target 外壳 <c>ScsiParallelTarget</c>。
         ///
         /// W8.2-8（B-9）：默认 **true**（旧 config.json 缺该字段时也按 true 解析）。
@@ -201,8 +192,7 @@ namespace FlyDisk.Models
         /// true ⇒ 走 FlyDisk 自己的外壳：读 N worker / 写 1 worker 严格 FIFO / 其余 1 worker，
         /// FLUSH 不进队列并等待写栅栏。
         ///
-        /// 界面不提供入口，只能手改 config.json（与 <see cref="AllowRiskBypass"/> 同一口径）；
-        /// 会话启动时读一次，运行中改不生效。
+        /// 界面不提供入口，只能手改 config.json；会话启动时读一次，运行中改不生效。
         /// </summary>
         public bool ParallelTarget { get; set; } = true;
 

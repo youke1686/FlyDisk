@@ -50,8 +50,8 @@ namespace FlyDisk
     /// * 结果框无论有没有占用都打开，空结果也要给一句解释；
     /// * 扫描出错也打开结果框，正文如实写原因，不静默。
     ///
-    /// 此外还承担**脱机前**的占用检查（<see cref="RunForStart"/> / <see cref="RunForVerify"/>）：
-    /// 启动加速与校验 L2 都会把源盘脱机，脱机前先逐盘查一遍，并把“继续 / 终止”的决定权交给用户。
+    /// 此外还承担**脱机前**的占用检查（<see cref="RunForStart"/>）：
+    /// 启动加速会把源盘脱机，脱机前先逐盘查一遍，并把“继续 / 终止”的决定权交给用户。
     /// </summary>
     internal static class OccupancyQuery
     {
@@ -107,36 +107,6 @@ namespace FlyDisk
             return warned ? OccupancyGateResult.Continued : OccupancyGateResult.Passed;
         }
 
-        /// <summary>
-        /// **校验 L2 前**的占用检查：校验同样会把源盘脱机（`PhysicalDiskHandle.OpenReadOnly`），
-        /// 所以与启动走同一套检查，只是文案与按钮换成“校验”口径。
-        /// </summary>
-        public static OccupancyGateResult RunForVerify(IWin32Window owner, PhysicalDiskInfo disk)
-        {
-            OccupancyScanResult? result = ScanOne(owner, disk, 0, 0);
-            if (result == null || result.Cancelled) return OccupancyGateResult.Aborted;
-
-            if (!string.IsNullOrEmpty(result.Error))
-            {
-                string body = Locale.T("occupy.gate.scanFail.verify", result.Error);
-                return AskVerifyContinue(owner, Locale.T("occupy.gate.scanFail.title"), body)
-                    ? OccupancyGateResult.Continued
-                    : OccupancyGateResult.Aborted;
-            }
-
-            if (result.Processes.Count == 0) return OccupancyGateResult.Passed;
-
-            using (var resultForm = new OccupancyResultForm(disk, result, accelerated: false))
-            {
-                resultForm.ShowDialog(owner);
-            }
-
-            string occupied = Locale.T("occupy.gate.verify.body", DiskText.Short(disk.DiskNumber));
-            return AskVerifyContinue(owner, Locale.T("occupy.gate.title.occupied"), occupied)
-                ? OccupancyGateResult.Continued
-                : OccupancyGateResult.Aborted;
-        }
-
         /// <summary>弹一次进度框并等它结束；取消 / 拿不到结果时返回 null。</summary>
         private static OccupancyScanResult? ScanOne(
             IWin32Window owner, PhysicalDiskInfo disk, int index, int total)
@@ -154,14 +124,6 @@ namespace FlyDisk
             return Dialogs.Choose(owner, title, body,
                 Locale.T("occupy.gate.continueStart"),
                 Locale.T("occupy.gate.abortStart")) == 0;
-        }
-
-        /// <summary>校验口径的分支框。返回 true = 继续校验；false = 终止。</summary>
-        private static bool AskVerifyContinue(IWin32Window owner, string title, string body)
-        {
-            return Dialogs.Choose(owner, title, body,
-                Locale.T("occupy.gate.continueVerify"),
-                Locale.T("occupy.gate.abortVerify")) == 0;
         }
     }
 

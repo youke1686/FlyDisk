@@ -196,33 +196,6 @@ namespace FlyDisk
                 StateService.Save(state, out _);   // 写失败只会在下次启动再问一次
             }
 
-            // 隐藏的风险绕过开关：开启后首次启动必须确认；关掉再手动打开会重新确认。
-            if (config.AllowRiskBypass)
-            {
-                if (!state.RiskBypassAccepted)
-                {
-                    using var risk = new RiskBypassForm();
-                    if (risk.ShowDialog() != DialogResult.OK)
-                    {
-                        // 「恢复关闭」/ Esc / 关窗 = 把开关写回 false，最保守
-                        config.AllowRiskBypass = false;
-                        state.RiskBypassAccepted = false;
-                        ConfigService.Save(config, out _);
-                        StateService.Save(state, out _);
-                    }
-                    else
-                    {
-                        state.RiskBypassAccepted = true;
-                        StateService.Save(state, out _);
-                    }
-                }
-            }
-            else if (state.RiskBypassAccepted)
-            {
-                state.RiskBypassAccepted = false;
-                StateService.Save(state, out _);
-            }
-
             // 旧布局 L2 缓存：新版不再支持、也不再迁移。启动时先问用户是否删除；
             // 选「否」= 直接退出（不在带着旧缓存的情况下继续跑）。
             if (!L2Manage.PromptRemoveLegacyCaches(config)) return;

@@ -87,7 +87,6 @@ namespace FlyDisk
 
         private Inspector? _inspector;
         private readonly Timer _statusTimer;
-        private readonly ToolStripMenuItem _verifyL2MenuItem;
         private readonly ToolStripMenuItem _reonlineMenuItem;
         private readonly ToolStripMenuItem _occupancyMenuItem;
         private readonly ToolStripMenuItem _l2ManageMenuItem;
@@ -127,16 +126,10 @@ namespace FlyDisk
             设置ToolStripMenuItem.Click += 设置ToolStripMenuItem_Click;
             检查器ToolStripMenuItem.Click += 检查器ToolStripMenuItem_Click;
 
-            // 「L2 管理」一级入口：放在「校验 L2」左边，减少一次“设置 → L2 管理”的点击。
+            // 「L2 管理」一级入口：减少一次“设置 → L2 管理”的点击。
             _l2ManageMenuItem = new ToolStripMenuItem(Locale.T("menu.l2Manage"));
             _l2ManageMenuItem.Click += L2管理ToolStripMenuItem_Click;
             menuStrip1.Items.Add(_l2ManageMenuItem);
-
-            // 「校验 L2」入口：校验/修复的整个功能都收在 L2Verify.cs 里，这里只挂一个菜单项
-            // （与设置/检查器平级；运行时置灰——它要独占 L2 容器与源盘）
-            _verifyL2MenuItem = new ToolStripMenuItem(Locale.T("menu.verifyL2"));
-            _verifyL2MenuItem.Click += 校验L2ToolStripMenuItem_Click;
-            menuStrip1.Items.Add(_verifyL2MenuItem);
 
             // 「重新联机源盘」入口：加速停止后那块盘仍保持脱机（刻意口径），要还给系统就点这里——
             // 复用启动时的选盘对话框，只列脱机盘（见 后续待办.md 第十二节）。
@@ -218,7 +211,6 @@ namespace FlyDisk
             设置ToolStripMenuItem.Text = Locale.T("menu.settings");
             检查器ToolStripMenuItem.Text = Locale.T("menu.inspector");
             _l2ManageMenuItem.Text = Locale.T("menu.l2Manage");
-            _verifyL2MenuItem.Text = Locale.T("menu.verifyL2");
             _reonlineMenuItem.Text = Locale.T("menu.reonline");
             _languageMenuItem.Text = Locale.T("menu.language");
             _zhLanguageMenuItem.Text = Locale.T("menu.language.zh");
@@ -361,84 +353,6 @@ namespace FlyDisk
             }
             _inspector.Show();
             _inspector.BringToFront();
-        }
-
-        /// <summary>
-        /// 「校验 L2」：打开只读校验对话框（先校验、看到结果后再决定是否修复）。
-        /// 目标运行中由状态栏刷新把它置灰，这里再兜一次——校验要独占 L2 容器与源盘，运行中必然抢不到锁。
-        /// </summary>
-        private void 校验L2ToolStripMenuItem_Click(object? sender, EventArgs e)
-        {
-            if (IsAnyTargetRunning || HasTargetWork)
-            {
-                Dialogs.Notice(this, Locale.T("dialog.notice.accelerating"), Locale.T("main.msg.verifyRunningCannot"));
-                return;
-            }
-
-            // 校验要针对**某一块具体的盘**。先扫出所有 L2 目录，按容器头里的归属散列
-            // 把候选收窄到"身份匹配的那些盘"（按容器头的归属散列）。
-            PhysicalDiskInfo? target = null;
-            L2CacheInfo? cache = null;
-            try
-            {
-                List<PhysicalDiskInfo> disks = PhysicalDiskHandle.Enumerate();
-                if (disks.Count == 0)
-                {
-                    Dialogs.Notice(this, Locale.T("dialog.notice.noDisks"), Locale.T("main.msg.noDisks"));
-                    return;
-                }
-
-                List<L2CacheInfo> caches = SsdCacheService.DescribeAllL2Caches(_config);
-                var owners = new HashSet<long>(caches.Where(c => c.Recognized).Select(c => c.OwnerIdentity));
-                if (owners.Count == 0)
-                {
-                    Dialogs.Notice(this, Locale.T("dialog.notice.noOwnerDisk"), Locale.T("main.msg.verifyNoOwnerDisk"));
-                    return;
-                }
-
-                List<PhysicalDiskInfo> owned = disks.Where(d => owners.Contains(L2Verifier.Identify(d))).ToList();
-                if (owned.Count == 0)
-                {
-                    // 容器在、但归属的那块盘不在本机：没接上 / 已在别处联机（本地校验只支持本地盘）。
-                    // 此时**不回退到完整清单**——本机没有任何正确的候选，让用户从盘堆里挑只会挑错。
-                    Dialogs.Notice(this, Locale.T("dialog.notice.noOwnerDisk"), Locale.T("main.msg.verifyNoOwnerDisk"));
-                    return;
-                }
-
-                using var pick = new PickerForm(owned, _state.PhysicalDiskIdentity,
-                    okTextKey: "selectDisk.ok.verify");
-                if (pick.ShowDialog(this) != DialogResult.OK || pick.SelectedDisk == null) return;
-                target = pick.SelectedDisk;
-
-                long owner = L2Verifier.Identify(target);
-                cache = caches.Find(c => c.Recognized && c.OwnerIdentity == owner);
-                if (cache == null)
-                {
-                    Dialogs.Notice(this, Locale.T("dialog.notice.noOwnerDisk"), Locale.T("main.msg.verifyNoOwnerDisk"));
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                Dialogs.Fail(this, Locale.T("dialog.fail.enumerateDisk"), Locale.T("main.msg.enumerateFailed", ex.Message));
-                return;
-            }
-
-            if (target == null || cache == null) return;
-
-            // 校验同样会把源盘脱机（L2Verifier.Open → PhysicalDiskHandle.OpenReadOnly），
-            // 所以在打开校验窗口之前先查一遍占用（见 docs/启动前占用检查_设计与施工计划.md）。
-            if (!ConfirmOccupancyBeforeVerify(target)) return;
-
-            // L2Verifier 只读 config.SsdCachePath：给它一份指向"这块盘自己的目录"的副本
-            DiskConfig verifyConfig = _config.Clone();
-            verifyConfig.EnableSsdCache = true;
-            verifyConfig.SsdCachePath = cache.Directory;
-            using (var dialog = new L2VerifyForm(verifyConfig, target.DiskNumber))
-            {
-                dialog.ShowDialog(this);
-            }
-            RefreshStatus();
         }
 
         /// <summary>
@@ -950,32 +864,6 @@ namespace FlyDisk
             return true;
         }
 
-        /// <summary>
-        /// 「校验 L2」前的占用检查：校验同样会把源盘脱机（`PhysicalDiskHandle.OpenReadOnly`），
-        /// 所以与启动用同一套检查，只是文案 / 按钮换成“校验”口径。
-        /// 返回 false = 用户终止，调用方不打开校验窗口。
-        /// </summary>
-        private bool ConfirmOccupancyBeforeVerify(PhysicalDiskInfo disk)
-        {
-            if (!IsDiskOnlineNow(disk))
-            {
-                Log(Locale.T("main.log.occupySkipOffline", DiskText.Short(disk.DiskNumber)));
-                return true;
-            }
-
-            OccupancyGateResult result = OccupancyQuery.RunForVerify(this, disk);
-            if (result == OccupancyGateResult.Aborted)
-            {
-                Log(Locale.T("main.log.occupyVerifyAborted"));
-                return false;
-            }
-
-            if (result == OccupancyGateResult.Continued)
-                Log(Locale.T("main.log.occupyVerifyContinued"));
-
-            return true;
-        }
-
         /// <summary>现取磁盘的联机状态——选盘那一刻的快照可能已经过期。</summary>
         private static bool IsDiskOnlineNow(PhysicalDiskInfo disk)
         {
@@ -1237,10 +1125,7 @@ namespace FlyDisk
                     }
 
                     // L2 预检只在第一轮做；重试时不再问用户（他刚才已经对 L2 拍过板）
-                    bool allowOnlineLedger = false;
-                    bool ledgerTrustConfirmed = false;
-                    if (runL2Preflight && !RunL2Preflight(session.Config, disk, out allowOnlineLedger,
-                            out ledgerTrustConfirmed))
+                    if (runL2Preflight && !RunL2Preflight(session.Config, disk))
                     {
                         Log(Locale.T("main.log.startCancelledAtL2", DiskText.Full(disk)));
                         return StartFailKind.Cancelled;
@@ -1252,8 +1137,7 @@ namespace FlyDisk
                     {
                         try
                         {
-                            (ok, failure) = await StartTargetCore(session.Engine, disk, allowOnlineLedger,
-                                ledgerTrustConfirmed);
+                            (ok, failure) = await StartTargetCore(session.Engine, disk);
                             break;
                         }
                         catch (JournalReplayException replayFailure)
@@ -1313,25 +1197,15 @@ namespace FlyDisk
         /// 启动前的 L2 预检（**唯一一处**判定并询问 L2 账本该怎么办的地方）。
         /// 返回 false = 用户中止（本次启动按失败处理，整体终止）。
         /// </summary>
-        /// <param name="allowOnlineLedger">
-        /// 用户在热插拔盘的提示里选了「无视风险启动」⇒ true（透传给引擎，见 BlockSourceInfo.AllowOnlineLedger）。
-        /// 其余情况一律 false。
-        /// </param>
-        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk, out bool allowOnlineLedger,
-            out bool ledgerTrustConfirmed)
+        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk)
         {
-            allowOnlineLedger = false;
-            ledgerTrustConfirmed = false;
-
             // 本次**不启用 L2**、但缓存目录里还留着**这块盘**的 L2 账本时，先问用户
             // （此刻还没脱机、系统状态一点没动；详细理由见 ConfirmL2LedgerUnused）。
             if (!ConfirmL2LedgerUnused(config, disk)) return false;
 
-            // **联机状态必须取"此刻"的**：`disk` 是选盘那一刻的快照，「校验 L2」跑完会把源盘脱机，
-            // 紧随其后的启动若还看旧快照就会继续判"联机"、逼用户再点一次。
+            // **联机状态必须取"此刻"的**：`disk` 是选盘那一刻的快照，用户可能刚刚联机/脱机过。
             bool wasOnlineNow = PhysicalDiskHandle.Probe(disk.DiskNumber).IsOnline;
-            return PrepareL2BeforeStart(config, BlockSourceInfo.FromDisk(disk, wasOnlineNow),
-                disk, out allowOnlineLedger, out ledgerTrustConfirmed);
+            return PrepareL2BeforeStart(config, BlockSourceInfo.FromDisk(disk, wasOnlineNow), disk);
         }
 
         /// <summary>
@@ -1547,38 +1421,27 @@ namespace FlyDisk
         }
 
         /// <summary>
-        /// 【L2 启动前预检】**唯一一处**判定并询问"要不要清掉 / 要不要校验 / 要不要缩放 L2 账本"的地方。
+        /// 【L2 启动前预检】**唯一一处**判定并询问"要不要清掉 L2 账本"的地方。
         ///
         /// 为什么全部集中在这里（见 AGENTS.md §2.3 的职责边界）：**引擎只负责加速**，任何"要用户先拍板"
         /// 的事都由 UI 在**脱机之前**问完——用户中止或这里报错时，系统状态一点没动。引擎那边因此不再返回
         /// 任何"要你去问"的结果；它在装载期遇到不自洽会**直接报错终止**（不再静默重建）。
         ///
-        /// 顺序：① 账本格式 / 完整性 → ② 账本状态（脏 / 失效）→ ③ 块大小 → ④ 可信度 → ⑤ 容量变了吗 / 被夹取了吗。
+        /// 口径（减法版，只按基础判据）：
+        /// ① 账本格式 / 完整性 / 归属盘不符 / 块大小不符 / 槽数（容量）与本次配置不符 → 清空重建 或 中止；
+        /// ② 账本脏 / 失效、或盘启动时联机 → 不可采信 → 清空重建 或 中止（不再读 SMART 计数，也没有风险绕过）；
+        /// ③ 容量超过缓存卷可用空间 → 阻止启动。
         /// 每一步选"清空"都 = **删掉账本文件**（引擎随后会新建一份空的）。
-        ///
-        /// 第 ④ 步的口径（2026-11-21，**源盘写入计数**，详见 docs/L2可信判据改造_SMART写入计数与账本v4.md）：
-        /// ① 盘启动时联机 ⇒ 不读计数，直接不可信（联机必然被系统挂载 / 修改）；
-        /// ② 脱机时读源盘 SMART 累计写入计数（0xF1）：可读、已证明可靠、与账本基线相等 ⇒ **直接放行**（所有设备类型）；
-        ///    变了 ⇒ 不可信；
-        /// ③ 读不到 / 未证明可靠 / 没基线 ⇒ 回退原判据：内建盘放行；可移动 / 热插拔盘不可信。
-        /// 不可信提示统一为「校验 / 清空 / 中止」；隐藏开关 `AllowRiskBypass` 打开时额外给「无视风险启动」。
         /// </summary>
         /// <param name="source">目标块源（本机这块盘）——设备身份探测要用</param>
         /// <param name="disk">本地这块盘的快照（用于文案）</param>
-        /// <param name="allowOnlineLedger">
-        /// 只有当用户不可信提示里选了「无视风险启动」时才为 true（交给引擎放行联机账本）。
-        /// </param>
         /// <returns>true = 可以继续启动；false = 用户中止或预检失败</returns>
-        private bool PrepareL2BeforeStart(DiskConfig config, BlockSourceInfo source, PhysicalDiskInfo disk,
-            out bool allowOnlineLedger, out bool ledgerTrustConfirmed)
+        private bool PrepareL2BeforeStart(DiskConfig config, BlockSourceInfo source, PhysicalDiskInfo disk)
         {
-            allowOnlineLedger = false;
-            ledgerTrustConfirmed = false;
             try
             {
                 // 所有"清空"类提示都要**精确到盘**，并统一走 DiskText
                 string diskText = DiskText.Full(disk);
-                int diskNumber = disk.DiskNumber;
 
                 if (!config.EnableSsdCache || string.IsNullOrWhiteSpace(config.SsdCachePath)) return true;
 
@@ -1606,133 +1469,25 @@ namespace FlyDisk
                     return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerCorrupt");
                 }
 
-                // ①′ **块大小必须与容器一致**：不一致时连校验都跑不了，只能清空重建或中止。
+                // 块大小必须与容器一致；不一致只能清空重建或中止。
                 if (!HandleBlockSizeMismatch(config, diskText)) return false;
 
-                // ② 判定可信度（W8.2-3 fail-closed：读不到计数 / 无基线 / 未证明可靠一律不可信，
-                // 不再对“内建盘”自动放行；设备类型不再影响结论）
-                bool bypassAllowed = _config.AllowRiskBypass;
-                bool bypassEligible = false;
-                string untrusted = string.Empty;
+                // 容量（槽数）必须与容器头一致；本版本不保留缩放，改过上限就是清空重建。
+                if (!HandleSlotCountMismatch(config, diskText)) return false;
 
-                // W9：Recovered 与 Clean 共用源盘证据门（盘原本联机 / 计数 Unknown/Changed 仍 T6 或中止）。
-                if (probe.Status == L2LedgerStatus.Clean || probe.Status == L2LedgerStatus.Recovered)
+                // ② 可信判据：账本干净（上次正常关服）且盘原本脱机，缺一不可。
+                string? untrustedKey = null;
+                if (probe.Status == L2LedgerStatus.Dirty) untrustedKey = "main.msg.l2LedgerDirty";
+                else if (probe.Status == L2LedgerStatus.Stale) untrustedKey = "main.msg.l2LedgerStale";
+                else if (probe.Status != L2LedgerStatus.Clean) untrustedKey = "main.msg.l2LedgerCorrupt";
+                else if (source.WasOnline) untrustedKey = "main.msg.l2LedgerOnline";
+
+                if (untrustedKey != null)
                 {
-                    L2CounterEvidence evidence = ReadSourceWriteCounterEvidence(probe, diskNumber,
-                        out ulong storedWritten, out ulong currentWritten);
-                    L2TrustDecision decision = L2TrustPolicy.Evaluate(probe.Status, source, evidence,
-                        storedWritten, currentWritten);
-                    if (decision.Trusted)
-                    {
-                        ledgerTrustConfirmed = true;
-                        Log(Locale.T("main.log.l2WriteCountersUnchanged", diskText));
-                    }
-                    else
-                    {
-                        untrusted = FormatL2TrustMessage(decision, diskNumber);
-                        bypassEligible = decision.BypassEligible;
-                        if (!bypassEligible) bypassAllowed = false;
-                    }
-                }
-                else
-                {
-                    L2TrustDecision decision = L2TrustPolicy.Evaluate(probe.Status, source, L2CounterEvidence.Unknown);
-                    untrusted = FormatL2TrustMessage(decision, diskNumber);
-                    bypassEligible = decision.BypassEligible;
-                    if (!bypassEligible) bypassAllowed = false;
+                    return HandleUntrustedLedger(config, diskText, untrustedKey);
                 }
 
-                if (untrusted.Length > 0)
-                {
-                    LogService.DebugFile(
-                        $"L2 预检：磁盘 {diskNumber} 账本不可信（status={probe.Status}, 允许风险接受={bypassAllowed}）：{untrusted}");
-                }
-
-                if (untrusted.Length > 0)
-                {
-                    int choice;
-                    if (bypassAllowed)
-                    {
-                        // W8.2-3：显式风险接受只走 T6 强警告，确认后审计到 state.json 与诊断日志
-                        choice = Dialogs.ChooseDanger(this, Locale.T("dialog.l2NeedsVerify"),
-                            Locale.T("main.msg.l2NeedsVerifyUnifiedBypass", untrusted),
-                            Locale.T("l2.choose.startAnyway"), Locale.T("l2.choose.verify"),
-                            Locale.T("l2.choose.clear"), Locale.T("l2.choose.abort"));
-
-                        if (choice == 0)
-                        {
-                            allowOnlineLedger = true;
-                            ledgerTrustConfirmed = false;
-                            _state.LastL2RiskAcceptanceIdentity = PhysicalDiskHandle.DescribeIdentity(disk);
-                            _state.LastL2RiskAcceptanceUtc = DateTime.UtcNow.ToString("O");
-                            _state.LastL2RiskAcceptanceReason = untrusted;
-                            StateService.Save(_state, out string auditError);
-                            Log(Locale.T("main.log.l2BypassRisk", diskNumber));
-                            Log(Locale.T("main.log.l2RiskAccepted", diskText, untrusted));
-                            LogService.DebugFile(
-                                $"L2 风险接受审计：磁盘 {diskNumber} identity={_state.LastL2RiskAcceptanceIdentity} " +
-                                $"utc={_state.LastL2RiskAcceptanceUtc} reason={untrusted}" +
-                                (auditError.Length > 0 ? $"（state.json 保存失败：{auditError}）" : ""));
-                            return ConfirmCapacityChange(config, diskText);
-                        }
-                        if (choice == 3)
-                        {
-                            Log(Locale.T("main.log.abortedL2Verify"));
-                            return false;
-                        }
-                        if (choice == 2)
-                        {
-                            Log(Locale.T("main.log.l2Cleared", Locale.T("main.reason.userDeclinedVerify", untrusted)));
-                            return ClearLedgerForStart(config);
-                        }
-                        // choice == 1 ⇒ 落到下面的校验
-                    }
-                    else
-                    {
-                        string body = Locale.T("main.msg.l2NeedsVerifyUnified", untrusted);
-                        if (bypassEligible)
-                        {
-                            // 隐藏开关未打开：告诉用户"可以看帮助文档打开跳过选项"，但不直接给出配置细节
-                            body += "\r\n\r\n" + Locale.T("main.msg.l2BypassHint");
-                        }
-
-                        choice = Dialogs.ChooseDanger(this, Locale.T("dialog.l2NeedsVerify"), body,
-                            Locale.T("l2.choose.verify"), Locale.T("l2.choose.clear"), Locale.T("l2.choose.abort"));
-
-                        if (choice == 2)
-                        {
-                            // 关闭 / Esc 也落在这里：什么都不动，不启动
-                            Log(Locale.T("main.log.abortedL2Verify"));
-                            return false;
-                        }
-
-                        if (choice == 1)
-                        {
-                            Log(Locale.T("main.log.l2Cleared", Locale.T("main.reason.userDeclinedVerify", untrusted)));
-                            return ClearLedgerForStart(config);
-                        }
-                    }
-
-                    // 校验窗口是模态的：它自己脱机 + 独占源盘、并抢 cache.lock（此刻引擎还没打开盘），跑完保持脱机
-                    bool consistent;
-                    using (var dialog = new L2VerifyForm(config, diskNumber))
-                    {
-                        dialog.ShowDialog(this);
-                        consistent = dialog.LedgerIsConsistent;
-                    }
-
-                    if (!consistent)
-                    {
-                        // 校验没跑干净（取消 / 中止 / 有没修完的不一致）⇒ **中止启动，不做任何补救动作**
-                        Log(Locale.T("main.log.abortedL2Verify"));
-                        return false;
-                    }
-
-                    Log(Locale.T("main.log.l2VerifyPassed"));
-                    ledgerTrustConfirmed = true;
-                }
-
-                // ③ 容量变了吗 / 超过缓存盘可用空间了吗
+                // ③ 超过缓存盘可用空间了吗
                 return ConfirmCapacityChange(config, diskText);
             }
             catch (Exception ex)
@@ -1744,53 +1499,20 @@ namespace FlyDisk
             }
         }
 
-        /// <summary>
-        /// 启动前预检读取源盘 SMART 写入计数证据（W8.2-3）：读不到 / 未证明活性 / 无基线 ⇒ Unknown
-        /// （fail-closed，不再按内建盘放行）；可读可靠且相等 ⇒ Matching；变化 ⇒ Changed。
-        /// </summary>
-        private L2CounterEvidence ReadSourceWriteCounterEvidence(L2LedgerProbe probe, int diskNumber,
-            out ulong storedWritten, out ulong currentWritten)
+        /// <summary>账本不可采信（脏 / 失效 / 盘原本联机）：只能「清空重建 / 中止」。</summary>
+        private bool HandleUntrustedLedger(DiskConfig config, string diskText, string reasonKey)
         {
-            L2SourceState stored = probe.Source;
-            storedWritten = unchecked((ulong)stored.LbaWritten);
-            currentWritten = 0;
-
-            if (!PhysicalDiskHandle.TryReadSmartCounters(diskNumber, out SmartCounterSnapshot current) ||
-                !current.Valid)
+            int choice = Dialogs.Choose(this, Locale.T("dialog.l2NeedsHandle"),
+                Locale.T(reasonKey, diskText),
+                Locale.T("l2.choose.clearAndStart"), Locale.T("l2.choose.abort"));
+            if (choice != 0)
             {
-                LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 读不到 SMART 写入计数（按不可信处理）");
-                return L2CounterEvidence.Unknown;
+                Log(Locale.T("main.log.abortedL2Ledger"));
+                return false;
             }
 
-            currentWritten = current.Written;
-            LogService.DebugFile(
-                $"L2 预检：磁盘 {diskNumber} SMART 写入 {current.Written}，账本基线 {storedWritten}" +
-                $"（有效 {stored.Valid} / 活性 {stored.Live} / 有基线 {stored.HasBaseline}）");
-
-            if (!stored.Valid || !stored.HasBaseline || !stored.Live)
-            {
-                LogService.DebugFile(
-                    $"L2 预检：磁盘 {diskNumber} 计数不可用" +
-                    $"（Valid={stored.Valid} / 活性={stored.Live} / 有基线={stored.HasBaseline}；按不可信处理）");
-                return L2CounterEvidence.Unknown;
-            }
-
-            if (unchecked((long)current.Written) == stored.LbaWritten) return L2CounterEvidence.Matching;
-
-            LogService.DebugFile($"L2 预检：磁盘 {diskNumber} 计数变化 {storedWritten} -> {current.Written}");
-            return L2CounterEvidence.Changed;
-        }
-
-        private static string FormatL2TrustMessage(L2TrustDecision decision, int diskNumber)
-        {
-            return decision.ReasonKey switch
-            {
-                "engine.start.l2SourceWritesChanged" => Locale.T(decision.ReasonKey, diskNumber,
-                    decision.StoredWritten, decision.CurrentWritten),
-                "engine.start.l2OnlineNeedsVerify" => Locale.T(decision.ReasonKey, diskNumber),
-                "engine.start.l2SourceWritesUnknown" => Locale.T(decision.ReasonKey, diskNumber),
-                _ => Locale.T(decision.ReasonKey),
-            };
+            Log(Locale.T("main.log.l2Cleared", Locale.T(reasonKey, diskText)));
+            return ClearLedgerForStart(config);
         }
 
         /// <summary>账本格式不兼容 / 损坏：只能「清空重建 / 中止」。</summary>
@@ -1801,7 +1523,7 @@ namespace FlyDisk
                 Locale.T("l2.choose.clearAndStart"), Locale.T("l2.choose.abort"));
             if (choice != 0)
             {
-                Log(Locale.T("main.log.abortedL2Verify"));
+                Log(Locale.T("main.log.abortedL2Ledger"));
                 return false;
             }
 
@@ -1842,7 +1564,7 @@ namespace FlyDisk
                 Locale.T("l2.choose.clearAndStart"), Locale.T("l2.choose.abort"));
             if (choice != 0)
             {
-                Log(Locale.T("main.log.abortedL2Verify"));
+                Log(Locale.T("main.log.abortedL2Ledger"));
                 return false;
             }
 
@@ -1851,18 +1573,43 @@ namespace FlyDisk
         }
 
         /// <summary>
-        /// 【容量检查 + 缩放确认】启动前预检的第三步。
-        /// ① **容量超过缓存盘可用空间** ⇒ **阻止启动**（不再静默夹取），提示该卷最多还能用多少；
-        /// ② **容量与上次不同**（用户改过上限）⇒ 说明将放大 / 缩小并保留缓存，由用户确认。
+        /// 容器头的槽数（容量）与本次配置不同：本版本不保留缩放，只能「清空重建 / 中止」。
+        /// 返回 true = 没有容器 / 槽数一致 / 用户选择清空并已删掉；false = 用户中止。
         /// </summary>
-        /// <returns>true = 可以继续启动；false = 用户选择中止 / 容量超限</returns>
+        private bool HandleSlotCountMismatch(DiskConfig config, string diskText)
+        {
+            if (!config.EnableSsdCache || string.IsNullOrWhiteSpace(config.SsdCachePath)) return true;
+            if (config.RuntimeGeometry is not { } geometry) return true;
+
+            int effectiveSlots = SsdCacheService.ComputeSlotCountFor(config);
+            if (effectiveSlots <= 0) return true;
+            if (!SsdCacheService.TryPeekContainerSlotCount(config, out int storedSlots, out _)) return true;
+            if (storedSlots <= 0 || storedSlots == effectiveSlots) return true;
+
+            string storedText = CapacityText(storedSlots, geometry);
+            string effectiveText = CapacityText(effectiveSlots, geometry);
+            int choice = Dialogs.Choose(this, Locale.T("dialog.l2CapacityChanged"),
+                Locale.T("main.msg.l2CapacityChanged", diskText, storedText, effectiveText),
+                Locale.T("l2.choose.clearAndStart"), Locale.T("l2.choose.abort"));
+            if (choice != 0)
+            {
+                Log(Locale.T("main.log.abortedL2Ledger"));
+                return false;
+            }
+
+            Log(Locale.T("main.log.l2Cleared", Locale.T("main.reason.capacityChanged")));
+            return ClearLedgerForStart(config);
+        }
+
+        /// <summary>
+        /// 【容量检查】启动前预检的最后一步：**容量超过缓存盘可用空间** ⇒ **阻止启动**，
+        /// 提示该卷最多还能用多少（不再静默夹取）。
+        /// </summary>
+        /// <returns>true = 可以继续启动；false = 容量超限</returns>
         private bool ConfirmCapacityChange(DiskConfig config, string diskText)
         {
             if (!config.EnableSsdCache) return true;                    // 本次不用 L2：没有容量可谈
             if (config.RuntimeGeometry is not { } geometry) return true; // 未解析（没有 L2 条目）：不做本地容量预检
-
-            // ①′ 块大小不符（预检前段已问过；这里兜底，避免绕过预检的调用路径）
-            if (!HandleBlockSizeMismatch(config, diskText)) return false;
 
             int configuredSlots = SsdCacheService.ConfiguredSlotCountFor(config);   // 标称（不夹取）
             int effectiveSlots = SsdCacheService.ComputeSlotCountFor(config);       // 实际（可用空间上限）
@@ -1872,8 +1619,7 @@ namespace FlyDisk
             string effectiveText = CapacityText(effectiveSlots, geometry);
             string reserveText = ServiceConstants.FormatBytes(SsdCacheService.KeepFreeBytes);
 
-            // ① 超限：**阻止启动**，让用户去「L2 管理」把上限调小——不再替用户静默夹取。
-            //    必须放在"有没有账本"之前：新建缓存时同样要拦住超限配置。
+            // 超限：**阻止启动**，让用户去「L2 管理」把上限调小——不再替用户静默夹取。
             if (effectiveSlots < configuredSlots)
             {
                 Dialogs.Notice(this, Locale.T("dialog.l2OverCapacity"),
@@ -1882,26 +1628,6 @@ namespace FlyDisk
                 return false;
             }
 
-            if (!SsdCacheService.LedgerExists(config)) return true;      // 没有可保留的账本：重建即可
-            if (!SsdCacheService.TryPeekContainerSlotCount(config, out int oldSlots, out _)) return true;
-
-            // ② 容量变化：保留缓存、按新容量缩放（与之前一致）
-            if (effectiveSlots == oldSlots) return true;
-
-            string oldText = CapacityText(oldSlots, geometry);
-            string messageKey = effectiveSlots < oldSlots ? "main.msg.l2ResizeShrink" : "main.msg.l2ResizeGrow";
-
-            int resizeChoice = Dialogs.Choose(this, Locale.T("dialog.l2Resize"),
-                Locale.T(messageKey, configuredText, oldText, effectiveText, reserveText),
-                Locale.T("l2.choose.zoom"), Locale.T("l2.choose.abort"));
-
-            if (resizeChoice != 0)
-            {
-                Log(Locale.T("main.log.cancelledL2Resize"));
-                return false;
-            }
-
-            Log(Locale.T("main.log.l2ResizeConfirmed", oldText, effectiveText));
             return true;
         }
 
@@ -1917,10 +1643,9 @@ namespace FlyDisk
         /// 真异常（例如 L2 初始化失败、克隆盘检查不通过）直接上抛，由编排层按类型分流。
         /// </summary>
         private async Task<(bool ok, string failure)> StartTargetCore(
-            TargetService engine, PhysicalDiskInfo target, bool allowOnlineLedger, bool ledgerTrustConfirmed)
+            TargetService engine, PhysicalDiskInfo target)
         {
-            EngineResult result = await Task.Run(() =>
-                engine.Start(target, allowOnlineLedger, ledgerTrustConfirmed));
+            EngineResult result = await Task.Run(() => engine.Start(target));
             if (result.Ok) return (true, string.Empty);
 
             // Rejected：预期内的拒绝（选错盘 / 参数不对）
@@ -2262,9 +1987,7 @@ namespace FlyDisk
                 ? ThemeManager.Palette.DangerText
                 : ThemeManager.Palette.TextPrimary;
 
-            // 校验要独占 L2 容器与源盘 ⇒ 目标运行中把入口置灰（弹出对话框前还会再兜一次）
             设置ToolStripMenuItem.Enabled = !anyRunning && !HasTargetWork;
-            _verifyL2MenuItem.Enabled = !anyRunning && !HasTargetWork;
 
             // 「重新联机源盘」同样只在非运行时可点：运行中那块盘是本程序的块源，联机 = 同签名双盘 + 双写
             _reonlineMenuItem.Enabled = !anyRunning && !HasTargetWork;

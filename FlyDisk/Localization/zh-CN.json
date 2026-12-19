@@ -911,5 +911,12 @@
   "main.msg.factoryResetState": "state.json：{0}（旧文件保留为 state.json.old）",
   "main.msg.incompatibleL2DeleteFailed": "以下旧版本 L2 缓存删除失败。\r\n\r\n程序将退出：不解决的话，对应磁盘下次启动仍会失败。\r\n\r\n{0}\r\n\r\n请检查文件占用或权限后重试。",
   "main.msg.legacyL2DeleteFailed": "以下旧版 L2 缓存删除失败。\r\n\r\n程序会继续启动，这些旧文件已不再被使用：\r\n\r\n{0}\r\n\r\n请检查文件占用或权限后手动删除。",
+  "dialog.l2CapacityChanged": "L2 缓存容量已变化",
+  "main.msg.l2CapacityChanged": "{0} 的 L2 缓存按上次的容量（{1}）建立，本次配置的容量是 {2}。\r\n\r\n本版本不保留按新容量缩放：容量变化后旧缓存无法安全沿用。\r\n清空并继续：删除这份缓存，按新容量重新开始积累。\r\n中止启动：什么都不动。\r\n\r\n请选择其中一项。",
+  "main.msg.l2LedgerDirty": "{0} 的 L2 缓存上次没有正常停止（掉电 / 强杀 / 崩溃），账本与容器对不上，不能直接采信。\r\n\r\n清空并继续：删除这份缓存并重新开始。\r\n中止启动：什么都不动，本次不加速。\r\n\r\n请选择其中一项。",
+  "main.msg.l2LedgerStale": "{0} 的 L2 缓存之前被标记为失效（那次没有启用 L2 加速），期间盘上的写入没有进缓存。\r\n\r\n清空并继续：删除这份缓存并重新开始。\r\n中止启动：什么都不动，本次不加速。\r\n\r\n请选择其中一项。",
+  "main.msg.l2LedgerOnline": "{0} 启动时是联机状态：上次运行之后它可能被别的程序、或另一台机器改过，L2 缓存里的内容未必还正确。\r\n\r\n清空并继续：删除这份缓存并重新开始。\r\n中止启动：什么都不动，本次不加速。\r\n\r\n请选择其中一项。",
+  "main.reason.capacityChanged": "容量变化，用户选择清空重建",
+  "main.log.abortedL2Ledger": "已中止启动：L2 账本不可用，用户选择不处理（未做任何补救动作）。",
   "engine.disk.offlineFailedWithError": "磁盘 {0} 脱机失败：{1}"
 }
