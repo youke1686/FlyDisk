@@ -1381,10 +1381,6 @@ namespace FlyDisk
                 return;
             }
 
-            // **脱机之前**先逐盘查占用：占用状态下脱机有概率失败（见 docs/启动前占用检查_设计与施工计划.md）。
-            // 用户终止时任何盘都还没被脱机，系统状态一点没动。
-            if (!ConfirmOccupancyBeforeStart(picked)) return;
-
             // 记住这次的选择（**全部**）：只用于下次在选盘框里默认勾中，绝不作为启动依据
             _state.LastAcceleratedDiskIdentities = new List<string>();
             foreach (PhysicalDiskInfo disk in picked)
@@ -1449,49 +1445,6 @@ namespace FlyDisk
                 _targetOperationStarting = false;
                 RefreshStatus();
             }
-        }
-
-        /// <summary>
-        /// 启动前的占用检查（**任何盘脱机之前**执行）：逐盘串行扫描，查到占用 / 扫描失败时
-        /// 由 <see cref="OccupancyQuery.RunForStart"/> 当场问用户“继续启动还是终止启动”，选继续才查下一块。
-        ///
-        /// 原本就脱机的盘**跳过**：它没有挂载卷可定位，别人也打不开它上面的文件。
-        /// 返回 false = 用户终止，调用方直接放弃本次启动（此刻没有任何盘被脱机）。
-        /// </summary>
-        private bool ConfirmOccupancyBeforeStart(IReadOnlyList<PhysicalDiskInfo> disks)
-        {
-            var checkable = new List<PhysicalDiskInfo>(disks.Count);
-            foreach (PhysicalDiskInfo disk in disks)
-            {
-                if (IsDiskOnlineNow(disk))
-                {
-                    checkable.Add(disk);
-                }
-                else
-                {
-                    Log(Locale.T("main.log.occupySkipOffline", DiskText.Short(disk.DiskNumber)));
-                }
-            }
-
-            if (checkable.Count == 0)
-            {
-                Log(Locale.T("main.log.occupySkippedAll"));
-                return true;
-            }
-
-            OccupancyGateResult result = OccupancyQuery.RunForStart(this, checkable);
-            if (result == OccupancyGateResult.Aborted)
-            {
-                Log(Locale.T("main.log.occupyAborted"));
-                return false;
-            }
-
-            if (result == OccupancyGateResult.Continued)
-                Log(Locale.T("main.log.occupyContinued"));
-            else
-                Log(Locale.T("main.log.occupyPassed", checkable.Count));
-
-            return true;
         }
 
         /// <summary>

@@ -50,15 +50,15 @@ namespace FlyDisk
     /// * 结果框无论有没有占用都打开，空结果也要给一句解释；
     /// * 扫描出错也打开结果框，正文如实写原因，不静默。
     ///
-    /// 此外还承担**脱机前**的占用检查（<see cref="RunForStart"/> / <see cref="RunForVerify"/>）：
-    /// 启动加速与校验 L2 都会把源盘脱机，脱机前先逐盘查一遍，并把“继续 / 终止”的决定权交给用户。
+    /// 此外还承担「校验 L2」前的占用检查（<see cref="RunForVerify"/>）：校验会把源盘脱机，
+    /// 脱机前先查一遍，并把“继续校验 / 终止校验”的决定权交给用户。
     /// </summary>
     internal static class OccupancyQuery
     {
         /// <summary>对已选定的盘执行一次完整查询（进度 + 结果）。取消不显示结果。</summary>
         public static void Run(IWin32Window owner, PhysicalDiskInfo disk, bool accelerated)
         {
-            OccupancyScanResult? result = ScanOne(owner, disk, 0, 0);
+            OccupancyScanResult? result = ScanOne(owner, disk);
             if (result == null) return;   // 取消 / 出错到拿不到结果
 
             using var resultForm = new OccupancyResultForm(disk, result, accelerated);
@@ -66,54 +66,12 @@ namespace FlyDisk
         }
 
         /// <summary>
-        /// **启动前**的逐盘占用检查：按选盘顺序一块一块查，查到占用 / 扫描失败时当场问用户
-        /// “继续启动还是终止启动”，选继续才查下一块。
-        ///
-        /// 调用方保证这里传进来的都是**此刻联机**的盘（脱机盘没有挂载卷，查不到，也没必要查）；
-        /// 本方法只负责界面与用户决策，不碰任何盘的脱机状态。
-        /// </summary>
-        public static OccupancyGateResult RunForStart(IWin32Window owner, IReadOnlyList<PhysicalDiskInfo> disks)
-        {
-            bool warned = false;
-
-            for (int i = 0; i < disks.Count; i++)
-            {
-                PhysicalDiskInfo disk = disks[i];
-                OccupancyScanResult? result = ScanOne(owner, disk, i + 1, disks.Count);
-                if (result == null || result.Cancelled) return OccupancyGateResult.Aborted;
-
-                if (!string.IsNullOrEmpty(result.Error))
-                {
-                    warned = true;
-                    string body = Locale.T("occupy.gate.scanFail.start", result.Error);
-                    if (!AskStartContinue(owner, Locale.T("occupy.gate.scanFail.title"), body))
-                        return OccupancyGateResult.Aborted;
-                    continue;
-                }
-
-                if (result.Processes.Count == 0) continue;
-
-                warned = true;
-                using (var resultForm = new OccupancyResultForm(disk, result, accelerated: false))
-                {
-                    resultForm.ShowDialog(owner);
-                }
-
-                string occupied = Locale.T("occupy.gate.start.body", DiskText.Short(disk.DiskNumber));
-                if (!AskStartContinue(owner, Locale.T("occupy.gate.title.occupied"), occupied))
-                    return OccupancyGateResult.Aborted;
-            }
-
-            return warned ? OccupancyGateResult.Continued : OccupancyGateResult.Passed;
-        }
-
-        /// <summary>
-        /// **校验 L2 前**的占用检查：校验同样会把源盘脱机（`PhysicalDiskHandle.OpenReadOnly`），
-        /// 所以与启动走同一套检查，只是文案与按钮换成“校验”口径。
+        /// **校验 L2 前**的占用检查：校验会把源盘脱机（`PhysicalDiskHandle.OpenReadOnly`），
+        /// 所以复用同一套扫描与结果界面，文案与按钮采用“校验”口径。
         /// </summary>
         public static OccupancyGateResult RunForVerify(IWin32Window owner, PhysicalDiskInfo disk)
         {
-            OccupancyScanResult? result = ScanOne(owner, disk, 0, 0);
+            OccupancyScanResult? result = ScanOne(owner, disk);
             if (result == null || result.Cancelled) return OccupancyGateResult.Aborted;
 
             if (!string.IsNullOrEmpty(result.Error))
@@ -138,22 +96,11 @@ namespace FlyDisk
         }
 
         /// <summary>弹一次进度框并等它结束；取消 / 拿不到结果时返回 null。</summary>
-        private static OccupancyScanResult? ScanOne(
-            IWin32Window owner, PhysicalDiskInfo disk, int index, int total)
+        private static OccupancyScanResult? ScanOne(IWin32Window owner, PhysicalDiskInfo disk)
         {
-            using var progress = new OccupancyProgressForm(disk, index, total);
+            using var progress = new OccupancyProgressForm(disk);
             if (progress.ShowDialog(owner) != DialogResult.OK) return null;
             return progress.Result;
-        }
-
-        /// <summary>
-        /// 启动口径的分支框。返回 true = 继续启动（下标 0）；false = 终止（下标 1，也是关闭 / Esc 的默认）。
-        /// </summary>
-        private static bool AskStartContinue(IWin32Window owner, string title, string body)
-        {
-            return Dialogs.Choose(owner, title, body,
-                Locale.T("occupy.gate.continueStart"),
-                Locale.T("occupy.gate.abortStart")) == 0;
         }
 
         /// <summary>校验口径的分支框。返回 true = 继续校验；false = 终止。</summary>
@@ -183,16 +130,8 @@ namespace FlyDisk
         /// <summary>扫描结果；取消或窗口提前关闭时为 null</summary>
         public OccupancyScanResult? Result { get; private set; }
 
-        /// <summary>菜单「占用查询」用：单盘，说明行保持原样。</summary>
-        public OccupancyProgressForm(PhysicalDiskInfo disk) : this(disk, 0, 0)
-        {
-        }
-
-        /// <summary>
-        /// <paramref name="index"/> / <paramref name="total"/> 都 &gt; 0 时是**多盘模式**
-        /// （启动前逐盘检查）：说明行顶部多一行“第几块盘”，其余控件与单盘完全一致。
-        /// </summary>
-        public OccupancyProgressForm(PhysicalDiskInfo disk, int index, int total)
+        /// <summary>菜单「占用查询」与「校验 L2」前检查共用：单盘。</summary>
+        public OccupancyProgressForm(PhysicalDiskInfo disk)
         {
             _disk = disk;
 
@@ -208,10 +147,7 @@ namespace FlyDisk
             _lblInfo.AutoSize = false;
             _lblInfo.Location = new Point(12, 10);
             _lblInfo.Size = new Size(446, 34);
-            _lblInfo.Text = total > 1
-                ? Locale.T("occupy.progress.multi", index, total, DiskText.Short(disk.DiskNumber))
-                  + "\n" + Locale.T("occupy.progress.info")
-                : Locale.T("occupy.progress.info");
+            _lblInfo.Text = Locale.T("occupy.progress.info");
 
             _bar.Location = new Point(12, 48);
             _bar.Size = new Size(446, 18);

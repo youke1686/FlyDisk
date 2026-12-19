@@ -603,16 +603,6 @@
     <li>可能还有一些其他的相关的提示，建议关注一下。</li>
 </ul>
 
-<h3>启动前的占用检查</h3>
-<p>点「启动加速」并选好盘之后，程序会在<strong>任何硬盘被脱机之前</strong>逐块检查有没有程序正占着它（复用「占用查询」的扫描与界面）。</p>
-<ul>
-    <li><strong>发现占用</strong>：结果框顶部会用<strong>红色</strong>标出「❌硬盘被占用：…请关闭这些程序后重试」；关闭结果框后会询问「继续启动 / 终止启动」。</li>
-    <li><strong>检查失败</strong>（例如定位不到卷）：弹窗说明错误，并同样询问是否继续；检查失败不一定会影响启动。</li>
-    <li><strong>多块盘按顺序逐块检查</strong>：选「继续启动」才会检查下一块；原本就脱机的盘跳过检查。</li>
-    <li>选「终止启动」时<strong>没有任何盘被脱机</strong>，可以关闭占用程序后重试。</li>
-</ul>
-<p>「校验 L2」同样会在打开校验窗口前做一次检查（校验也要把源盘脱机），选项为「继续校验 / 终止校验」。</p>
-
 <h2 id="settings-zh">设置界面</h2>
 <p>通过菜单「<strong>设置</strong>」打开，窗口分「<strong>基础</strong>」（左）与「<strong>高级</strong>」（右）两栏。</p>
 
@@ -712,7 +702,7 @@
 
 <div class="note">「未发现占用」不等于绝对没有：文件系统挂载、系统服务等仍可能占着这块盘。选盘框信息区底部的署名说明本功能基于 <strong>Handle2</strong> 开源项目（MIT 许可证）。</div>
 
-<p>「启动加速」与「校验 L2」在脱机前也会自动调用这套检查：结果框顶部会用红色标出被占用的盘，并让你选择继续还是终止。</p>
+<p>「校验 L2」在脱机前会自动调用这套检查：结果框顶部会用红色标出被占用的盘，并让你选择「继续校验 / 终止校验」。启动加速不再在脱机前做占用拦截。</p>
 
 <h2 id="remote-zh">远程加速（实验性）</h2>
 
@@ -1052,16 +1042,6 @@
     <li>There may be some other related hints — worth a look.</li>
 </ul>
 
-<h3>Usage check before startup</h3>
-<p>After you click "Start Acceleration" and choose disks, the program checks each disk <strong>before any disk is taken offline</strong> to see whether some program is using it (reusing the Disk Usage scanner and UI).</p>
-<ul>
-    <li><strong>Usage found</strong>: the top of the result window shows a <strong>red</strong> line "❌ Disk in use: … close them and try again"; after you close it, you are asked "Continue Startup / Abort Startup".</li>
-    <li><strong>Check failed</strong> (for example, no volume could be located): a dialog explains the error and asks the same question; a failed check does not necessarily affect startup.</li>
-    <li><strong>Several disks are checked one by one</strong>: only after you choose "Continue Startup" is the next disk checked; disks that are already offline are skipped.</li>
-    <li>Choosing "Abort Startup" leaves <strong>every disk untouched</strong> (none is taken offline), so you can close the occupying programs and try again.</li>
-</ul>
-<p>"Verify L2" performs the same check before opening the verification window (verification also takes the source disk offline), with "Continue Verification / Abort Verification".</p>
-
 <h2 id="settings-en">Settings</h2>
 <p>Open it from the "<strong>Settings</strong>" menu. The window has two columns: <strong>Basic</strong> (left) and <strong>Advanced</strong> (right).</p>
 
@@ -1159,7 +1139,7 @@
 
 <div class="note">"No usage found" is not an absolute guarantee: a mounted file system or a system service may still be using the disk. The credit at the bottom of the picker's info area notes that this feature is based on the <strong>Handle2</strong> open-source project (MIT License).</div>
 
-<p>"Start Acceleration" and "Verify L2" also invoke this check automatically before taking a disk offline: the top of the result window marks the disk in red and lets you continue or abort.</p>
+<p>"Verify L2" invokes this check automatically before taking a disk offline: the top of the result window marks the disk in red and lets you choose "Continue Verification / Abort Verification". Startup acceleration no longer blocks on an occupancy check before taking disks offline.</p>
 
 <h2 id="remote-en">Remote Acceleration (Experimental)</h2>
 
