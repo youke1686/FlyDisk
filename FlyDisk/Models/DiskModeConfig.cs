@@ -76,7 +76,7 @@ namespace FlyDisk.Models
         /// <summary>写回窗口默认值（毫秒）；仅极速模式使用。</summary>
         public const int DefaultDeferredWindowMs = 2000;
 
-        /// <summary>盘身份串（`型号|序列号`）——与 <see cref="L2DiskConfig.DiskIdentity"/> 同口径。</summary>
+        /// <summary>盘身份串（`型号|序列号`）——与 <c>PhysicalDiskHandle.DescribeIdentity</c> 同口径。</summary>
         public string DiskIdentity { get; set; } = string.Empty;
 
         /// <summary>模式字符串：`safe` | `speed`。非法值在解析时回落安全模式。</summary>

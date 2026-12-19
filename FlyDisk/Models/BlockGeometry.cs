@@ -134,22 +134,6 @@ namespace FlyDisk.Models
             => Clamped(bytesPerSector, PreferredMinSectorsFor(bytesPerSector), sizeBytes);
 
         /// <summary>
-        /// 按「该盘配置的 L2 条目」推导几何：
-        /// L2 启用且条目里写了扇区数 ⇒ 用它；否则（无条目 / 停用 / 未设置）⇒ 最小块。
-        /// 身份串为空（未解析）时一律按最小块。
-        /// </summary>
-        public static BlockGeometry ForDisk(DiskConfig config, string? diskIdentity, int bytesPerSector, long sizeBytes)
-        {
-            int sectors = 0;
-            if (config != null && !string.IsNullOrEmpty(diskIdentity))
-            {
-                L2DiskConfig? entry = L2DiskConfig.Find(config.L2Disks, diskIdentity);
-                if (entry != null && entry.Enabled && entry.SectorsPerBlock > 0) sectors = entry.SectorsPerBlock;
-            }
-            return Clamped(bytesPerSector, sectors, sizeBytes);
-        }
-
-        /// <summary>
         /// 5% 自动规则：假设 L2 占满时索引内存不超过物理内存的 5%，返回建议的**每块扇区数**。
         /// 结果落在 [MinSectorsFor, MaxSectorsFor] 内，且优先取 2 的幂（避免用户面对一个不断变化的复杂数字）。
         /// 内存或容量未知时返回最小值（等于不放大）。

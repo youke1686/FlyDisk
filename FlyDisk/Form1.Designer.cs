@@ -52,7 +52,6 @@ namespace FlyDisk
             lblModeStatus = new ToolStripStatusLabel();
             menuStrip1 = new MenuStrip();
             设置ToolStripMenuItem = new ToolStripMenuItem();
-            检查器ToolStripMenuItem = new ToolStripMenuItem();
             labelTitle = new Label();
             labelSubtitle = new Label();
             lblStarHint = new Label();
@@ -113,7 +112,7 @@ namespace FlyDisk
             //
             // menuStrip1
             //
-            menuStrip1.Items.AddRange(new ToolStripItem[] { 设置ToolStripMenuItem, 检查器ToolStripMenuItem });
+            menuStrip1.Items.AddRange(new ToolStripItem[] { 设置ToolStripMenuItem });
             menuStrip1.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Regular, GraphicsUnit.Point, 134);
             menuStrip1.Location = new Point(0, 0);
             menuStrip1.Name = "menuStrip1";
@@ -126,12 +125,6 @@ namespace FlyDisk
             设置ToolStripMenuItem.Name = "设置ToolStripMenuItem";
             设置ToolStripMenuItem.Size = new Size(44, 21);
             设置ToolStripMenuItem.Text = "设置";
-            // 
-            // 检查器ToolStripMenuItem
-            // 
-            检查器ToolStripMenuItem.Name = "检查器ToolStripMenuItem";
-            检查器ToolStripMenuItem.Size = new Size(56, 21);
-            检查器ToolStripMenuItem.Text = "检查器";
             // 
             // labelTitle（主标题：品牌名，不参与本地化）
             // 
@@ -233,7 +226,6 @@ namespace FlyDisk
         private System.Windows.Forms.ToolStripStatusLabel lblModeStatus;
         private MenuStrip menuStrip1;
         private ToolStripMenuItem 设置ToolStripMenuItem;
-        private ToolStripMenuItem 检查器ToolStripMenuItem;
         private Label labelTitle;
         private Label labelSubtitle;
         private Label lblStarHint;

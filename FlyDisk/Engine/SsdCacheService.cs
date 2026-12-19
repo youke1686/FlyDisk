@@ -895,13 +895,6 @@ namespace FlyDisk.Engine
                 }
             }
 
-            // 配置里登记的目录：固定卷扫描通常已经覆盖；这里兜底"卷暂时枚举不到 / 手工改过配置"
-            foreach (L2DiskConfig entry in config.L2Disks)
-            {
-                if (entry.OwnerHash == 0 || string.IsNullOrWhiteSpace(entry.CacheVolume)) continue;
-                TryAdd(GetDiskCacheDirectory(entry.CacheVolume, entry.OwnerHash));
-            }
-
             return list;
         }
 
@@ -936,12 +929,6 @@ namespace FlyDisk.Engine
                 _ => null
             };
 
-            // 是否是配置里登记的目录：按容器头归属散列匹配
-            L2DiskConfig? configuredEntry = recognized
-                ? config.L2Disks.Find(e => e.OwnerHash != 0 && e.OwnerHash == probe.OwnerIdentity)
-                : null;
-            bool isConfigured = configuredEntry != null && !string.IsNullOrWhiteSpace(configuredEntry.CacheVolume);
-
             return new L2CacheInfo
             {
                 Directory = full,
@@ -961,9 +948,9 @@ namespace FlyDisk.Engine
                 StoredBlockBytes = probe.StoredBlockBytes,
                 OwnerIdentity = probe.OwnerIdentity,
                 LastShutdownClean = lastClean,
-                IsConfigured = isConfigured,
-                ConfiguredDiskIdentity = configuredEntry?.DiskIdentity ?? string.Empty,
-                ConfiguredMaxBytes = configuredEntry?.MaxBytes ?? 0,
+                IsConfigured = false,
+                ConfiguredDiskIdentity = string.Empty,
+                ConfiguredMaxBytes = 0,
             };
         }
 

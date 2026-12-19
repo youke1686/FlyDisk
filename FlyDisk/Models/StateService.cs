@@ -97,39 +97,6 @@ namespace FlyDisk.Models
         private static AppState NewDefault()
             => new() { SchemaVersion = ServiceConstants.StateSchemaVersion };
 
-        /// <summary>
-        /// 把状态里的**每盘派生快照**灌进配置条目（<see cref="L2DiskConfig.OwnerHash"/> /
-        /// <see cref="L2DiskConfig.BytesPerSector"/> 是运行期字段，不写 config.json）。
-        /// </summary>
-        public static void ApplySnapshots(DiskConfig config, AppState state)
-        {
-            foreach (L2DiskConfig entry in config.L2Disks)
-            {
-                L2DiskSnapshot? snapshot = state.FindSnapshot(entry.DiskIdentity);
-                if (snapshot == null) continue;
-                entry.OwnerHash = snapshot.OwnerHash;
-                entry.BytesPerSector = snapshot.BytesPerSector;
-            }
-        }
-
-        /// <summary>把配置条目里的派生数据回写到状态（保存 state.json 之前调用）</summary>
-        public static void CaptureSnapshots(DiskConfig config, AppState state)
-        {
-            state.L2DiskSnapshots.Clear();
-            foreach (L2DiskConfig entry in config.L2Disks)
-            {
-                if (string.IsNullOrEmpty(entry.DiskIdentity)) continue;
-                if (entry.OwnerHash == 0 && entry.BytesPerSector <= 0) continue;
-                state.L2DiskSnapshots.Add(new L2DiskSnapshot
-                {
-                    DiskIdentity = entry.DiskIdentity,
-                    OwnerHash = entry.OwnerHash,
-                    BytesPerSector = entry.BytesPerSector,
-                    CacheVolume = entry.CacheVolume
-                });
-            }
-        }
-
         private static AppState ResetToDefault(string reason)
         {
             LastResetReason = reason;

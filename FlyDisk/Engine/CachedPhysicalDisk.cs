@@ -57,7 +57,7 @@ namespace FlyDisk.Engine
     /// 线程前提：SCSI 读写由库的 target 工作线程串行执行；写回模式下另有 <see cref="_flusher"/> 后台线程。
     /// 两者都通过 <see cref="_ioLock"/> 串行化，<see cref="_scratch"/> 与缓存/L2 不会并发访问。
     /// </summary>
-    public sealed class CachedPhysicalDisk : Disk, IFlushableBlockDevice, IWriteGroupBlockDevice
+    public sealed class CachedPhysicalDisk : Disk, IFlushableBlockDevice
     {
         private readonly int BlockSize;   // 本次会话的实际块大小（见 Models.BlockGeometry，不再固定 4096）
 
@@ -76,12 +76,6 @@ namespace FlyDisk.Engine
         /// </summary>
         private const int MaxMergedReadBytes = 1024 * 1024;
         private readonly int MaxMergedBlocks;
-
-        // read-around：本次请求的连续未命中段够长、且已读到请求末尾时，再多读 K 块**只填 L1**。
-        // 触发阈值 32 块 = 128 KiB @4K（评审报告 B3 的建议值）；read-around 本身只给极速模式。
-        private const int ReadAroundTriggerBlocks = 32;
-        private readonly bool _readAround;
-        private readonly int _readAroundBlocks;
 
         private readonly IBlockSource _raw;
         private readonly CacheService _cache;
@@ -154,25 +148,6 @@ namespace FlyDisk.Engine
         private long _sourceWriteTicks;
         private long _sourceWriteBytes;
 
-        // ===== W8.1 P1：读路径三分相 =====
-        // _sourceIo <= 0 ⇒ 仍走 W7 那条"整条持锁"的串行读（回滚路径，可逐行对照）。
-        // _sourceIo >= 1 ⇒ 读拆成"锁内查缓存 / 锁外回源 / 锁内回填"，源盘并发闸 = 该值。
-        private readonly int _sourceIo;
-        private readonly SemaphoreSlim _sourceGate;
-        private readonly InFlightIoTable _hazards = new();
-        private long _parallelReads;
-        private long _staleFillSkips;
-        private long _fastHits;
-
-        // W8.1 诊断：并行读三相的耗时与回填块数（回答"1 MiB 读的 8 ms 花在哪"）
-        private long _phase1Ticks, _phase2Ticks, _phase3Ticks, _fillBlocks;
-
-        /// <summary>快路用的块缓冲：每个 worker 线程一份（SCSI 命令不会在一条线程上嵌套执行）</summary>
-        [ThreadStatic] private static byte[]? _threadScratch;
-
-        /// <summary>写源盘前等在途读的上限：超时说明有读卡死在设备里，不能再保证顺序</summary>
-        private const int SourceIoWaitMs = 30000;
-
         /// <summary>单次落盘批量的上限（4 MiB）：连续块合并成一次源写，同时避免长时间占着 IO 锁。</summary>
         private const int MaxFlushBatchBytes = 4 * 1024 * 1024;
 
@@ -184,24 +159,15 @@ namespace FlyDisk.Engine
         private const double JournalHighWaterFraction = 0.80;
         private enum SpaceWaitResult { Retry, Aborted, TimedOut }
 
-        /// <param name="parallelSourceIo">
-        /// W8.1：读路径的源盘并发度。**0 = 关闭**（走 W7 的整条持锁串行读，回滚用）；
-        /// 大于 0 = 读拆成三相，并允许最多这么多个源盘请求同时在飞。
-        /// 调用方必须已经按 <see cref="IBlockSource.MaxConcurrentIo"/> 夹过（缓存层不再替它判断）。
-        /// </param>
         public CachedPhysicalDisk(IBlockSource raw, CacheService cache, int blockSize, CachePolicy policy,
-            string? journalPath = null, int parallelSourceIo = 0, long journalIdentityHash = 0,
+            string? journalPath = null, long journalIdentityHash = 0,
             int journalReplayedBlocks = 0, bool journalDirty = false)
         {
             if (blockSize <= 0) throw new ArgumentOutOfRangeException(nameof(blockSize));
 
             _raw = raw;
             _cache = cache;
-            _sourceIo = Math.Max(0, parallelSourceIo);
-            _sourceGate = new SemaphoreSlim(Math.Max(1, _sourceIo));
             BlockSize = blockSize;
-            _readAround = policy.ReadAround;
-            _readAroundBlocks = Math.Max(0, policy.ReadAroundBlocks);
             _journalReplayedBlocks = journalReplayedBlocks;
             _journalReplayed = journalReplayedBlocks > 0;
             _journalDirty = journalDirty;
@@ -596,10 +562,7 @@ namespace FlyDisk.Engine
                     copied += count;
                 }
 
-                // 读写交错保护：写之前等与这段重叠的在途读离开（它们不持 _ioLock，等在锁外是安全的）
-                WaitForOverlappingReads(runStart, runStart + runBlocks - 1);
                 SourceWrite(runOffset, run, 0, runBytes);
-                _hazards.RecordWrite(runStart, runStart + runBlocks - 1);
                 Interlocked.Increment(ref _writeBackFlushes);
                 index += runBlocks;
             }
@@ -971,53 +934,21 @@ namespace FlyDisk.Engine
         /// </summary>
         private void SourceRead(long byteOffset, byte[] buffer, int bufferOffset, int count)
         {
-            // 并发闸：源盘实现声明能同时跑几个请求（本地现在是 1，将来 OVERLAPPED 通道池会 >1）。
-            // 闸只包住**设备那一下**，不包缓存锁——读的相 2 不持 _ioLock，写也不会因为等的这段时间卡住缓存。
-            _sourceGate.Wait();
-            try
-            {
-                long begin = Stopwatch.GetTimestamp();
-                _raw.Read(byteOffset, buffer, bufferOffset, count);
-                Interlocked.Add(ref _sourceReadTicks, Stopwatch.GetTimestamp() - begin);
-                Interlocked.Add(ref _sourceReadBytes, count);
-                Interlocked.Increment(ref _sourceReads);
-            }
-            finally
-            {
-                _sourceGate.Release();
-            }
+            long begin = Stopwatch.GetTimestamp();
+            _raw.Read(byteOffset, buffer, bufferOffset, count);
+            Interlocked.Add(ref _sourceReadTicks, Stopwatch.GetTimestamp() - begin);
+            Interlocked.Add(ref _sourceReadBytes, count);
+            Interlocked.Increment(ref _sourceReads);
         }
 
         /// <summary>源盘写的唯一出口（与 <see cref="SourceRead"/> 同一口径）</summary>
         private void SourceWrite(long byteOffset, byte[] data, int dataOffset, int count)
         {
-            _sourceGate.Wait();
-            try
-            {
-                long begin = Stopwatch.GetTimestamp();
-                _raw.Write(byteOffset, data, dataOffset, count);
-                Interlocked.Add(ref _sourceWriteTicks, Stopwatch.GetTimestamp() - begin);
-                Interlocked.Add(ref _sourceWriteBytes, count);
-                Interlocked.Increment(ref _sourceWrites);
-            }
-            finally
-            {
-                _sourceGate.Release();
-            }
-        }
-
-        /// <summary>
-        /// 写源盘**之前**的 hazard 检查（W8.1）：等同一片 LBA 上在锁外回源的读离开。
-        /// 调用方必须持 <c>_ioLock</c>；读的注销路径不取那把锁，所以这里等不会死锁。
-        /// </summary>
-        /// <exception cref="IOException">超时（有读卡在设备里）：宁可让这条写失败，也不制造读写交错</exception>
-        private void WaitForOverlappingReads(long firstBlock, long lastBlock)
-        {
-            if (!_hazards.WaitForOverlappingReads(firstBlock, lastBlock, SourceIoWaitMs))
-            {
-                LogService.DebugFile($"源盘写：等待在途读（块 {firstBlock}..{lastBlock}）超时 {SourceIoWaitMs} 毫秒，本次写按失败处理");
-                throw new IOException("源盘写无法保证与在途读的顺序（等待超时）");
-            }
+            long begin = Stopwatch.GetTimestamp();
+            _raw.Write(byteOffset, data, dataOffset, count);
+            Interlocked.Add(ref _sourceWriteTicks, Stopwatch.GetTimestamp() - begin);
+            Interlocked.Add(ref _sourceWriteBytes, count);
+            Interlocked.Increment(ref _sourceWrites);
         }
 
         #endregion
@@ -1038,15 +969,9 @@ namespace FlyDisk.Engine
         }
 
         public override byte[] ReadSectors(long lba, int sectorCount)
-        {
-            // 并行开关关着 ⇒ 仍然走 W7 及以前那条**整条持锁**的老路，可逐行对照、回滚无歧义。
-            if (_sourceIo <= 0) return ReadSectorsSerial(lba, sectorCount);
-            return ReadSectorsParallel(lba, sectorCount);
-        }
+            => ReadSectorsSerial(lba, sectorCount);
 
-        /// <summary>
-        /// 串行读：W7 及以前的实现**原样保留**。既是并行开关关闭时的路径，也是并行路径的对照基准。
-        /// </summary>
+        /// <summary>串行读：整条持锁走 W7 及以前的实现（减法版唯一读路径）。</summary>
         private byte[] ReadSectorsSerial(long lba, int sectorCount)
         {
             EnterCommand();
@@ -1164,41 +1089,6 @@ namespace FlyDisk.Engine
                 CopyBlockToResult(_scratch, 0, blockIndex, result, requestStart, requestEnd);
             }
 
-            // read-around：只在"这段未命中一直延伸到本次请求末尾"时预读，避免中途分段时
-            // 与请求后面的块重复回源。预读块只进 L1（SetBlockL1Only），不进 L2。
-            if (_readAround && runBlocks >= ReadAroundTriggerBlocks && runStart + runBlocks > requestLastBlock)
-            {
-                TryReadAround(runStart + runBlocks);
-            }
-        }
-
-        /// <summary>
-        /// 顺序读预读：从 <paramref name="startBlock"/> 起再多读一段，**只填 L1**。
-        /// 失败只落诊断日志，绝不影响本次真实读请求——预读是猜测，不能把用户读拖下水。
-        /// </summary>
-        private void TryReadAround(long startBlock)
-        {
-            if (_readAroundBlocks <= 0) return;
-
-            long wholeBlocks = Size / BlockSize;
-            if (startBlock >= wholeBlocks) return;
-            if (!_cache.CanCache()) return;   // L1 已停收（内存水位 / 被关闭）⇒ 预读没有意义
-
-            try
-            {
-                int blocks = (int)Math.Min(wholeBlocks - startBlock, Math.Min(_readAroundBlocks, MaxMergedBlocks));
-                if (blocks <= 0) return;
-
-                SourceRead(startBlock * BlockSize, _readBuffer, 0, blocks * BlockSize);
-                for (int i = 0; i < blocks; i++)
-                {
-                    _cache.SetBlockL1Only(startBlock + i, _readBuffer, i * BlockSize);
-                }
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"read-around 预读失败（已忽略，不影响本次读）：{ex.Message}");
-            }
         }
 
         /// <summary>把一块里"请求真正覆盖的那一段"拷进结果缓冲（块与请求都可能只是部分重叠）</summary>
@@ -1235,336 +1125,6 @@ namespace FlyDisk.Engine
             return false;
         }
 
-
-        #region 并行读（W8.1 P1）
-
-        /// <summary>一段连续未命中的块（相 1 收集、相 2 回源）</summary>
-        private readonly struct MissRun
-        {
-            public MissRun(long start, int blocks)
-            {
-                Start = start;
-                Blocks = blocks;
-            }
-
-            public long Start { get; }
-            public int Blocks { get; }
-        }
-
-        /// <summary>相 2 读到、留到相 3 才回填的数据（相 3 要与写代次比对后才敢写缓存）</summary>
-        private sealed class FilledRun
-        {
-            public long Start;
-            public int Blocks;
-            public byte[] Data = Array.Empty<byte>();
-            public bool L1Only;
-        }
-
-
-        /// <summary>
-        /// 【W8.1 P1b-1】纯 L1 命中的**无 <c>_ioLock</c> 快路**。
-        ///
-        /// 真机数据：99.95% 的读是 L1 命中，但每条都要先拿 <c>_ioLock</c>（保护写回缓冲 + L2），
-        /// 再拿块级 <c>_wheelLock</c>。一次 QD64 扫描里执行均 12.9 µs、排队均 13.4 µs，
-        /// 而 G2（QD32 150 MB/s）要求 26.7 µs/命令——两把锁就是最显眼的那部分。
-        ///
-        /// 安全性靠三条：
-        /// ① <c>TryPeekL1</c> 只查 L1，槽位在**拷贝期间**由 <c>_wheelLock</c> 保护，不会被淘汰/复用；
-        /// ② 极速模式的写回缓冲里可能压着**比 L1 更新**的数据（写回不更新 L1），所以**缓冲非空就放弃快路**；
-        ///    缓冲为空 ⇒ L1 就是权威值（写穿时源盘刚写完会 UpdateBlock；写回落盘后也会 UpdateBlock）；
-        /// ③ 读-写顺序由 SCSI 层保证：读执行前，它之前入队的非读命令已经全部完成。
-        /// </summary>
-        private bool TryServeFromL1(byte[] result, long firstBlock, long lastBlock,
-                                    long requestStart, long requestEnd)
-        {
-            // Count 是 Interlocked 维护的（见 WriteBackBuffer 注释），无锁读安全。
-            if (_writeBack != null && _writeBack.Count > 0) return false;
-
-            byte[] scratch = ThreadScratch();
-            for (long blockIndex = firstBlock; blockIndex <= lastBlock; blockIndex++)
-            {
-                if (!_cache.TryPeekL1(blockIndex, scratch, 0)) return false;
-                CopyBlockToResult(scratch, 0, blockIndex, result, requestStart, requestEnd);
-            }
-            return true;
-        }
-
-        /// <summary>取本线程的块缓冲（快路用）；块大小最大 1 MiB，worker 数 ≤ 16</summary>
-        private byte[] ThreadScratch()
-        {
-            byte[]? buffer = _threadScratch;
-            if (buffer == null || buffer.Length < BlockSize)
-            {
-                buffer = new byte[BlockSize];
-                _threadScratch = buffer;
-            }
-            return buffer;
-        }
-
-        /// <summary>
-        /// 并行读：**锁内只做缓存查找与拷贝，源盘 I/O 在锁外**。
-        ///
-        /// 这是 P1 的全部意义所在——今天一次 20 ms 的源读会把整把 <c>_ioLock</c> 占住，
-        /// 期间所有命中都得排队（QD 再高也没用）。拆开以后：
-        /// * 命中只等"另一次内存级锁"（微秒级）；
-        /// * 未命中在锁外回源，几个 worker 可以同时在飞；
-        /// * 回填统一推迟到相 3，并与**写代次**比对：期间发生过源盘写就放弃回填，
-        ///   宁可少一次命中，也不留陈旧副本。
-        ///
-        /// 与写的配合（写仍整条持锁，见 <see cref="WriteSectors"/>）：写在动源盘前会等所有与它重叠的
-        /// 在途读离开（<see cref="WaitForOverlappingReads"/>），所以"读到的数据被写穿一半"不会发生。
-        /// </summary>
-        private byte[] ReadSectorsParallel(long lba, int sectorCount)
-        {
-            EnterCommand();
-            try
-            {
-                int bytesPerSector = BytesPerSector;
-                long totalSectors = Size / bytesPerSector;
-                if (lba < 0 || sectorCount <= 0 || lba > totalSectors - sectorCount)
-                    throw new ArgumentOutOfRangeException(nameof(lba),
-                        $"读越界：LBA {lba} + {sectorCount} 扇区，盘共 {totalSectors} 扇区");
-
-                long requestStart = lba * bytesPerSector;
-                long totalBytesLong = sectorCount * (long)bytesPerSector;
-                if (totalBytesLong > MaxSingleRequestBytes)
-                    throw new ArgumentOutOfRangeException(nameof(sectorCount),
-                        $"单条读请求 {totalBytesLong} 字节超出上限");
-                int totalBytes = (int)totalBytesLong;
-                long requestEnd = requestStart + totalBytes;
-
-                Interlocked.Increment(ref _parallelReads);
-
-                var result = new byte[totalBytes];
-                long firstBlock = requestStart / BlockSize;
-                long lastBlock = (requestEnd - 1) / BlockSize;
-
-                // ── 快路：纯 L1 命中**一次 _ioLock 都不取**（真机上 99.9% 的读走这里）
-                if (TryServeFromL1(result, firstBlock, lastBlock, requestStart, requestEnd))
-                {
-                    Interlocked.Increment(ref _readCommands);
-                    Interlocked.Add(ref _readSectors, sectorCount);
-                    Interlocked.Increment(ref _readFullHitCommands);
-                    Interlocked.Increment(ref _fastHits);
-                    return result;
-                }
-
-                var misses = new List<MissRun>();
-                object? readToken = null;
-                long generation;
-                long tailRunStart = -1;
-                int tailRunBlocks = 0;
-                bool canCache;
-
-                // ── 相 1（持锁）：查写回缓冲 → L1 → L2；命中就地拷；未命中攒成段
-                long phaseBegin = Stopwatch.GetTimestamp();
-                lock (_ioLock)
-                {
-                    if (_closed) throw new IOException(Locale.T("engine.disk.stopped"));
-
-                    generation = _hazards.Generation;
-                    canCache = _cache.CanCache();
-                    long runStart = -1;
-                    int runBlocks = 0;
-
-                    for (long blockIndex = firstBlock; blockIndex <= lastBlock; blockIndex++)
-                    {
-                        if (_writeBack != null && _writeBack.TryGet(blockIndex, _scratch, 0))
-                        {
-                            if (runBlocks > 0)
-                            {
-                                misses.Add(new MissRun(runStart, runBlocks));
-                                runBlocks = 0;
-                            }
-                            CopyBlockToResult(_scratch, 0, blockIndex, result, requestStart, requestEnd);
-                            Interlocked.Increment(ref _writeBackReads);
-                            continue;
-                        }
-
-                        if (_cache.TryGetBlock(blockIndex, _scratch, 0))
-                        {
-                            if (runBlocks > 0)
-                            {
-                                misses.Add(new MissRun(runStart, runBlocks));
-                                runBlocks = 0;
-                            }
-                            CopyBlockToResult(_scratch, 0, blockIndex, result, requestStart, requestEnd);
-                            continue;
-                        }
-
-                        if (runBlocks == 0) runStart = blockIndex;
-                        runBlocks++;
-                        if (runBlocks >= MaxMergedBlocks)
-                        {
-                            misses.Add(new MissRun(runStart, runBlocks));
-                            runBlocks = 0;
-                        }
-                    }
-
-                    if (runBlocks > 0)
-                    {
-                        misses.Add(new MissRun(runStart, runBlocks));
-                        tailRunStart = runStart;
-                        tailRunBlocks = runBlocks;
-                    }
-
-                    if (misses.Count == 0)
-                    {
-                        // 全命中（L1/L2/写回缓冲任一路径）：计时同样要累加——
-                        // 否则"相 1 = 0.0 µs"会掩盖真实开销（这一版就踩过）。
-                        Interlocked.Add(ref _phase1Ticks, Stopwatch.GetTimestamp() - phaseBegin);
-                        Interlocked.Add(ref _phase2Ticks, 0);
-                        Interlocked.Add(ref _phase3Ticks, 0);
-                        Interlocked.Increment(ref _readCommands);
-                        Interlocked.Add(ref _readSectors, sectorCount);
-                        Interlocked.Increment(ref _readFullHitCommands);
-                        return result;
-                    }
-
-                    // 登记**整个未命中区间**（含区间之间的命中空洞）：只会让写多等一点，绝不会漏保护。
-                    MissRun firstMiss = misses[0];
-                    MissRun lastMiss = misses[misses.Count - 1];
-                    readToken = _hazards.BeginRead(firstMiss.Start, lastMiss.Start + lastMiss.Blocks - 1);
-                }
-
-                Interlocked.Add(ref _phase1Ticks, Stopwatch.GetTimestamp() - phaseBegin);
-                phaseBegin = Stopwatch.GetTimestamp();
-
-                var filled = new List<FilledRun>(misses.Count + 1);
-
-                // ── 相 2（不持锁）：源盘读。登记必须在拿锁之前注销，见 InFlightIoTable 的说明。
-                try
-                {
-                    foreach (MissRun run in misses)
-                    {
-                        ReadMissedRunParallel(run, result, requestStart, requestEnd, filled);
-                    }
-
-                    // read-around：只在"末尾那段未命中一直延伸到请求末尾"时预读。
-                    // 预读数据**不返回给调用方**，只进 L1；真被并发写打断时相 3 的代次会把它丢掉。
-                    if (_readAround && canCache && tailRunBlocks >= ReadAroundTriggerBlocks)
-                    {
-                        TryReadAroundParallel(tailRunStart + tailRunBlocks, filled);
-                    }
-                }
-                finally
-                {
-                    _hazards.EndRead(readToken!);
-                }
-
-                Interlocked.Add(ref _phase2Ticks, Stopwatch.GetTimestamp() - phaseBegin);
-                phaseBegin = Stopwatch.GetTimestamp();
-
-                // ── 相 3（持锁）：代次没变才回填（变了 = 期间有源盘写，数据可能已过期）
-                lock (_ioLock)
-                {
-                    // 只有"与本次读区间重叠"的写才让回填作废。
-                    // 用全局代次会把其他 LBA 的写（例如写回线程正在落盘）也算进来，
-                    // 结果是一有写在落盘，缓存就再也热不起来（真机实测顺序读掉到 53 MB/s）。
-                    if (!_hazards.HasOverlappingWriteSince(generation, firstBlock, lastBlock))
-                    {
-                        foreach (FilledRun run in filled)
-                        {
-                            for (int i = 0; i < run.Blocks; i++)
-                            {
-                                if (run.L1Only) _cache.SetBlockL1Only(run.Start + i, run.Data, i * BlockSize);
-                                else _cache.SetBlock(run.Start + i, run.Data, i * BlockSize);
-                            }
-                            Interlocked.Add(ref _fillBlocks, run.Blocks);
-                        }
-                    }
-                    else
-                    {
-                        Interlocked.Increment(ref _staleFillSkips);
-                    }
-                }
-
-                Interlocked.Add(ref _phase3Ticks, Stopwatch.GetTimestamp() - phaseBegin);
-
-                Interlocked.Increment(ref _readCommands);
-                Interlocked.Add(ref _readSectors, sectorCount);
-                return result;
-            }
-            finally
-            {
-                ExitCommand();
-            }
-        }
-
-        /// <summary>
-        /// 并行路径的合并回源：一段连续未命中**一次源读**（每段自带中转缓冲，不共享 <c>_readBuffer</c>）。
-        /// 盘尾那一块（容量不是块大小整数倍）仍按单块补零处理，且不回填。
-        /// </summary>
-        private void ReadMissedRunParallel(MissRun run, byte[] result, long requestStart, long requestEnd,
-            List<FilledRun> filled)
-        {
-            long wholeBlocks = Size / BlockSize;
-            int readable = (int)Math.Min(run.Blocks, Math.Max(0, wholeBlocks - run.Start));
-
-            if (readable > 0)
-            {
-                int bytes = readable * BlockSize;
-                var buffer = new byte[bytes];
-                SourceRead(run.Start * BlockSize, buffer, 0, bytes);
-
-                for (int i = 0; i < readable; i++)
-                {
-                    CopyBlockToResult(buffer, i * BlockSize, run.Start + i, result, requestStart, requestEnd);
-                }
-
-                filled.Add(new FilledRun { Start = run.Start, Blocks = readable, Data = buffer });
-            }
-
-            // 尾部（只可能是盘尾那一块）：补零、不回填
-            for (long blockIndex = run.Start + readable; blockIndex < run.Start + run.Blocks; blockIndex++)
-            {
-                var tail = new byte[BlockSize];
-                ReadWholeBlockFromDisk(blockIndex, tail);
-                CopyBlockToResult(tail, 0, blockIndex, result, requestStart, requestEnd);
-            }
-        }
-
-        /// <summary>并行路径的顺序读预读：只填 L1，失败只落诊断，绝不影响本次读</summary>
-        private void TryReadAroundParallel(long startBlock, List<FilledRun> filled)
-        {
-            if (_readAroundBlocks <= 0) return;
-
-            long wholeBlocks = Size / BlockSize;
-            if (startBlock >= wholeBlocks) return;
-
-            try
-            {
-                int blocks = (int)Math.Min(wholeBlocks - startBlock, Math.Min(_readAroundBlocks, MaxMergedBlocks));
-                if (blocks <= 0) return;
-
-                var buffer = new byte[blocks * BlockSize];
-                SourceRead(startBlock * BlockSize, buffer, 0, blocks * BlockSize);
-                filled.Add(new FilledRun { Start = startBlock, Blocks = blocks, Data = buffer, L1Only = true });
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"read-around 预读失败（已忽略，不影响本次读）：{ex.Message}");
-            }
-        }
-
-        /// <summary>走并行读路径的请求数（0 = 全走串行老路）</summary>
-        public long ParallelReadsTotal => Interlocked.Read(ref _parallelReads);
-
-        /// <summary>纯 L1 命中、且没取 <c>_ioLock</c> 的请求数</summary>
-        public long FastPathHitsTotal => Interlocked.Read(ref _fastHits);
-
-        /// <summary>因写代次变化而放弃回填的次数（诊断用）</summary>
-        public long StaleFillSkipsTotal => Interlocked.Read(ref _staleFillSkips);
-
-        /// <summary>并行读三相的平均耗时（微秒）</summary>
-        public double AveragePhase1Microseconds => AverageMicroseconds(ref _phase1Ticks, ParallelReadsTotal);
-        public double AveragePhase2Microseconds => AverageMicroseconds(ref _phase2Ticks, ParallelReadsTotal);
-        public double AveragePhase3Microseconds => AverageMicroseconds(ref _phase3Ticks, ParallelReadsTotal);
-
-        /// <summary>相 3 实际回填进缓存的块数</summary>
-        public long FilledBlocksTotal => Interlocked.Read(ref _fillBlocks);
-
-        #endregion
 
         /// <summary>
         /// W8.2-5（A-2a）写回路径：单写盘入口 <see cref="WriteBatchToSource"/>；日志/等待都不持 _ioLock。
@@ -1937,12 +1497,9 @@ namespace FlyDisk.Engine
                 }
 
                 // ① 先落盘（写透传，不经缓存）
-                //    W8.1：动源盘之前先等同一片 LBA 上的在途读离开（读的相 2 在锁外，可能正读到一半）
-                WaitForOverlappingReads(firstBlock, lastBlock);
                 try
                 {
                     SourceWrite(offset, data, 0, data.Length);
-                    _hazards.RecordWrite(firstBlock, lastBlock);
                 }
                 catch
                 {

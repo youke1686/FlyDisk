@@ -57,7 +57,7 @@ namespace FlyDisk.Engine
 
     /// <summary>
     /// W8.2-1 写回日志定位与事实判定：
-    /// 候选卷 = L2Disks[].CacheVolume + AppState.L2DiskSnapshots[].CacheVolume（去重），
+    /// 候选卷 = 配置的 L2 缓存卷 + 运行期补录的卷（去重），
     /// 日志路径 = &lt;卷根&gt;\FlyDisk.Cache\&lt;身份散列&gt;\wb.journal；
     /// 不依赖当前是否启用 L2 / 本次模式 / 条目是否还在。
     /// </summary>
@@ -76,11 +76,7 @@ namespace FlyDisk.Engine
                 if (seen.Add(normalized)) volumes.Add(normalized);
             }
 
-            foreach (L2DiskConfig entry in config.L2Disks) Add(entry.CacheVolume);
-            if (state != null)
-            {
-                foreach (L2DiskSnapshot snapshot in state.L2DiskSnapshots) Add(snapshot.CacheVolume);
-            }
+            Add(config.SsdCacheVolume);
             config.RuntimeJournalVolumes = volumes;
         }
 
@@ -97,7 +93,7 @@ namespace FlyDisk.Engine
             }
 
             foreach (string volume in config.RuntimeJournalVolumes) Add(volume);
-            foreach (L2DiskConfig entry in config.L2Disks) Add(entry.CacheVolume);
+            Add(config.SsdCacheVolume);
             return volumes;
         }
 
@@ -160,26 +156,6 @@ namespace FlyDisk.Engine
             foreach (string volume in CandidateVolumes(config))
             {
                 AddDirectory(SsdCacheService.GetDiskCacheDirectory(volume, identity));
-            }
-
-            // 配置条目里登记过的身份散列（盘身份相同但散列来源不同 / 条目残留）
-            if (!string.IsNullOrEmpty(diskIdentity))
-            {
-                L2DiskConfig? entry = L2DiskConfig.Find(config.L2Disks, diskIdentity);
-                if (entry != null && entry.OwnerHash != 0 && !string.IsNullOrWhiteSpace(entry.CacheVolume))
-                {
-                    AddDirectory(SsdCacheService.GetDiskCacheDirectory(entry.CacheVolume, entry.OwnerHash));
-                }
-            }
-            else
-            {
-                foreach (L2DiskConfig entry in config.L2Disks)
-                {
-                    if (entry.OwnerHash == identity && !string.IsNullOrWhiteSpace(entry.CacheVolume))
-                    {
-                        AddDirectory(SsdCacheService.GetDiskCacheDirectory(entry.CacheVolume, entry.OwnerHash));
-                    }
-                }
             }
 
             return paths;

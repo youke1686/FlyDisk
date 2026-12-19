@@ -143,7 +143,6 @@ namespace FlyDisk
             // 必须赶在任何窗体构造之前定下来——窗体是在构造时取词的。
             DiskConfig config = ConfigService.Load();
             AppState state = StateService.Load();
-            StateService.ApplySnapshots(config, state);
             JournalLocator.PopulateRuntimeVolumes(config, state);
             if (ConfigService.LastResetReason.Length > 0)
             {
@@ -198,10 +197,10 @@ namespace FlyDisk
 
             // 旧布局 L2 缓存：新版不再支持、也不再迁移。启动时先问用户是否删除；
             // 选「否」= 直接退出（不在带着旧缓存的情况下继续跑）。
-            if (!L2Manage.PromptRemoveLegacyCaches(config)) return;
+            if (!L2Maintenance.PromptRemoveLegacyCaches(config)) return;
 
             // 旧版本的 L2 账本格式：不迁移，直接问「清空 / 退出」。
-            if (!L2Manage.PromptRemoveIncompatibleLedgers(config)) return;
+            if (!L2Maintenance.PromptRemoveIncompatibleLedgers(config)) return;
 
             // 崩溃 / 强杀残留：上次进程被杀时，iSCSI 会话与发现门户还留在系统里。启动期幂等清理一次
             // （服务没在跑时内部直接跳过；任何失败都只记日志、不拦启动）。

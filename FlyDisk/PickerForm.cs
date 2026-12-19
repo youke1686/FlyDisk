@@ -34,8 +34,7 @@ namespace FlyDisk
     /// - **远程选盘**：列**对端磁盘**（配对成功后由对端现取一份最新的清单）；
     /// - **「校验 L2」选盘**：本地形态，选要校验哪块盘；
     /// - **「重新联机源盘」**：本地形态 + <c>offlineOnly: true</c>，只列脱机盘（见 后续待办.md 第十二节）；
-    /// - **多选**：本地形态 + 多选构造，列表换成带复选框的 <c>CheckedListBox</c>，**勾选**多块盘
-    ///   （结果在 <c>SelectedDisks</c>，供「启动加速」同时加速多块盘）。
+    /// （多选形态已按单盘化减法移除。）
     ///
     /// 为什么**本地选盘每次点「启动加速」都要弹一次**（见 后续待办.md 第一节的"选盘时机"）：
     /// 用户改过配置后可能隔几天才点启动，很容易忘了当时选的是哪块盘；把选择动作放在启动的同一刻，
@@ -51,7 +50,7 @@ namespace FlyDisk
         /// </summary>
         private readonly record struct DetailLine(string Text, bool IsError);
 
-        /// <summary>列表里的一行（把本地盘 / 对端盘 / L2 缓存目录统一成同一种展示模型）</summary>
+        /// <summary>列表里的一行（统一成同一种展示模型）</summary>
         private sealed class Entry
         {
             public string Text = string.Empty;
@@ -62,31 +61,9 @@ namespace FlyDisk
             public bool Preselect;
 
             public PhysicalDiskInfo? Local;
-
-            /// <summary>盘身份串——查它自己的 L2 缓存落在哪块盘上</summary>
-            public string Identity = string.Empty;
-
-            /// <summary>与其它已勾选盘无关的固定拦截原因（只读 / 系统盘 / 程序盘 / 分页文件盘 / 无身份）</summary>
-            public List<string> BaseBlockReasons = new();
-
-            /// <summary>当前生效的全部拦截原因（固定原因 + 由勾选组合产生的 L2 冲突）</summary>
-            public List<string> CurrentReasons = new();
-
-            /// <summary>构造时的提示开关（可移动介质 / 搜寻惩罚等），动态重算明细时要沿用</summary>
-            public bool ShowAccelerationHints;
-
-            /// <summary>「重新联机」模式：不做 L2 冲突判定，明细里要保留那句说明</summary>
-            public bool OfflineOnly;
         }
 
         private readonly List<Entry> _entries = new();
-
-        /// <summary>
-        /// **每块加速盘自己的 L2 缓存落在哪块物理盘上**（身份串 → 物理盘号）。
-        /// 只有"本次勾选的盘确实用到某块盘上的 L2"时，那块盘才不能被同时加速；
-        /// 配置里别的盘用 L2 不影响本次选择。
-        /// </summary>
-        private readonly Dictionary<string, int> _l2CacheDiskByTarget = new(StringComparer.Ordinal);
 
         /// <summary>
         /// 承载分页文件（pagefile.sys）的物理盘号集合，用于拦下"拿分页文件所在盘去加速"——
@@ -99,14 +76,7 @@ namespace FlyDisk
         /// <summary>列表为空时的文案键（远程形态与"只列脱机盘"各有各的空态说法）</summary>
         private string _emptyTextKey = "selectDisk.noDisks";
 
-        /// <summary>单选用普通列表；多选（「启动加速」）用带复选框的列表（见 <see cref="_checkedList"/>）</summary>
-        private readonly ListBox _list;
-
-        /// <summary>
-        /// 多选模式下的列表本体（与 <see cref="_list"/> 同一个对象）；单选模式为 null。
-        /// 多选用**复选框**表达选择，不需要 Ctrl/Shift 组合键。
-        /// </summary>
-        private readonly CheckedListBox? _checkedList;
+        private readonly ListBox _list = new();
 
         private readonly RichTextBox _detail = new();
         private readonly Button _ok = new();
@@ -128,136 +98,80 @@ namespace FlyDisk
         /// </summary>
         private bool _detailReady;
 
-        /// <summary>本地形态：用户选定的本机磁盘；取消时为 null（多选模式下 = <see cref="SelectedDisks"/> 的第一块）</summary>
+        /// <summary>本地形态：用户选定的本机磁盘；取消时为 null</summary>
         public PhysicalDiskInfo? SelectedDisk { get; private set; }
-
-        /// <summary>【多选模式】用户选定的全部本机磁盘（顺序跟随列表；单选模式下是 0 或 1 项）</summary>
-        public List<PhysicalDiskInfo> SelectedDisks { get; } = new();
-
-        /// <summary>是否多选（「启动加速」同时选多块盘用）</summary>
-        private readonly bool _multiSelect;
 
         /// <summary>【本地形态】</summary>
         /// <param name="disks">已枚举好的本机物理盘</param>
         /// <param name="identityToPreselect">上次选的那块盘的身份串，用于默认选中</param>
         /// <param name="offlineOnly">
-        /// true = **只列脱机盘**，供「重新联机源盘」用（见 后续待办.md 第十二节）。
-        /// 这个模式下**不做** <see cref="BlockReasons"/> 判定、一律可选："能不能加速"的拦阻规则在这里全不适用，
-        /// 系统盘恰恰是最需要联机回来的那块。
+        /// true = **只列脱机盘**，供「重新联机源盘」用。
         /// </param>
         /// <param name="l2CacheDiskNumber">
         /// 配置里 L2 缓存目录所在的那块盘（-1 = L2 未启用 / 没配 / 查不到）。
-        /// 该盘会被标成不能加速——自己给自己加速是纯写放大，引擎启动时也会拒（见启动校验 ⑥）。
+        /// 该盘会被标成不能加速——自己给自己加速是纯写放大，引擎启动时也会拒。
         /// </param>
         /// <param name="occupancyMode">
         /// true = **占用查询**：不做任何"能不能加速"的判定（占用查询本来就不是加速）。
-        /// 候选清单由调用方筛好——占用查询只传联机盘（脱机盘没有挂载点，卷映射定位不到）。
         /// </param>
         public PickerForm(IReadOnlyList<PhysicalDiskInfo> disks, string identityToPreselect,
             bool offlineOnly = false, int l2CacheDiskNumber = -1,
             bool occupancyMode = false, string okTextKey = "common.ok",
             IReadOnlyCollection<int>? acceleratedDiskNumbers = null)
-            : this(disks,
-                   identityToPreselect.Length > 0 ? new List<string> { identityToPreselect } : new List<string>(),
-                   offlineOnly,
-                   l2CacheDiskNumber >= 0 && identityToPreselect.Length > 0
-                       ? new Dictionary<string, int>(StringComparer.Ordinal) { [identityToPreselect] = l2CacheDiskNumber }
-                       : new Dictionary<string, int>(),
-                   multiSelect: false,
-                   occupancyMode,
-                   okTextKey,
-                   acceleratedDiskNumbers)
-        {
-        }
-
-        /// <summary>
-        /// 【多选形态】同一份本机磁盘清单，但允许**一次选多块**（「启动加速」用它同时加速多块盘）。
-        /// 选中的结果在 <see cref="SelectedDisks"/>；<see cref="SelectedDisk"/> 仍是第一块，方便调用方只看一块。
-        /// </summary>
-        /// <param name="disks">已枚举好的本机物理盘</param>
-        /// <param name="identitiesToPreselect">上次加速过的盘（配置里的身份串），用来自动勾选</param>
-        /// <param name="l2CacheDiskByTarget">
-        /// 每块盘自己的 L2 缓存落在哪块物理盘上（身份串 → 物理盘号；空 = 没有盘用 L2）。
-        /// 只有**本次勾选的盘确实用到某块盘上的 L2**时，那块盘才不能被同时加速。
-        /// </param>
-        public PickerForm(IReadOnlyList<PhysicalDiskInfo> disks, IReadOnlyList<string> identitiesToPreselect,
-            IReadOnlyDictionary<string, int> l2CacheDiskByTarget, string okTextKey = "common.ok")
-            : this(disks, identitiesToPreselect, offlineOnly: false, l2CacheDiskByTarget, multiSelect: true,
-                   occupancyMode: false, okTextKey, acceleratedDiskNumbers: null)
-        {
-        }
-
-        /// <summary>唯一的实现体：本地清单 + 预选（单个或多选）+ 只列脱机/只列联机 + 是否多选</summary>
-        private PickerForm(IReadOnlyList<PhysicalDiskInfo> disks, IReadOnlyList<string> identitiesToPreselect,
-            bool offlineOnly, IReadOnlyDictionary<string, int> l2CacheDiskByTarget, bool multiSelect,
-            bool occupancyMode, string okTextKey, IReadOnlyCollection<int>? acceleratedDiskNumbers)
             : this(occupancyMode ? "selectDisk.title.occupy"
-                   : offlineOnly ? "selectDisk.title.online" : "selectDisk.title.local", multiSelect)
+                   : offlineOnly ? "selectDisk.title.online" : "selectDisk.title.local")
         {
             _showCredit = occupancyMode;
             _okTextKey = okTextKey;
-            // 基类构造里已经按默认键设过一次，这里覆盖成调用方要的文案
             _ok.Text = Locale.T(_okTextKey);
             if (acceleratedDiskNumbers != null)
             {
                 foreach (int number in acceleratedDiskNumbers) _acceleratedDiskNumbers.Add(number);
             }
             _emptyTextKey = offlineOnly ? "selectDisk.noOfflineDisks" : "selectDisk.noLocalDisks";
-            foreach (KeyValuePair<string, int> pair in l2CacheDiskByTarget)
-            {
-                if (pair.Value >= 0 && !string.IsNullOrEmpty(pair.Key)) _l2CacheDiskByTarget[pair.Key] = pair.Value;
-            }
-            // offlineOnly（重新联机）模式下用不到，但算一次也无妨：分页文件盘恰恰是最该联机回来的那块
             _pageFileDiskNumbers = PhysicalDiskHandle.GetPageFileDiskNumbers();
+            bool showHints = !offlineOnly && !occupancyMode;
 
             for (int i = 0; i < disks.Count; i++)
             {
                 PhysicalDiskInfo info = disks[i];
-                if (offlineOnly && info.IsOnline) continue;   // 只列脱机盘：联机盘没什么可"重新联机"的
+                if (offlineOnly && info.IsOnline) continue;
 
-                // offlineOnly（重新联机）/ occupancyMode（占用查询）不做任何"能不能加速"的判定：
-                // 系统盘恰恰是最需要联机回来的那块；占用查询本来就不是加速。
-                List<string> baseReasons = offlineOnly || occupancyMode
-                    ? new List<string>()
-                    : BaseBlockReasons(info, _pageFileDiskNumbers);
+                List<string> baseReasons = showHints
+                    ? BaseBlockReasons(info, _pageFileDiskNumbers)
+                    : new List<string>();
+                if (showHints && l2CacheDiskNumber >= 0 && info.DiskNumber == l2CacheDiskNumber)
+                {
+                    baseReasons.Add(Locale.T("selectDisk.reason.l2CacheDisk"));
+                }
 
-                List<DetailLine> detail = BuildLocalDetail(info, baseReasons, showAccelerationHints: multiSelect);
+                List<DetailLine> detail = BuildLocalDetail(info, baseReasons, showAccelerationHints: showHints);
                 if (offlineOnly)
                 {
-                    // 「重新联机」那句说明本来在对话框顶部；顶部提示行已删（2026-10-11），
-                    // 改放**信息区里"盘信息"那一行下面**（第 0 行是这块盘的字节/容量/序列号）
                     detail.Insert(Math.Min(1, detail.Count), new DetailLine(Locale.T("selectDisk.hint.online"), false));
                 }
+                bool preselect = identityToPreselect.Length > 0 &&
+                    string.Equals(PhysicalDiskHandle.DescribeIdentity(info), identityToPreselect, StringComparison.Ordinal);
                 _entries.Add(new Entry
                 {
                     Local = info,
-                    Identity = PhysicalDiskHandle.DescribeIdentity(info),
-                    BaseBlockReasons = baseReasons,
-                    CurrentReasons = baseReasons,
-                    ShowAccelerationHints = multiSelect,
-                    OfflineOnly = offlineOnly,
-                    // 「确定」能不能用**只由错误行决定**：有任意一条"会阻止启动"的原因就选不了
                     Selectable = !detail.Exists(line => line.IsError),
                     Text = DiskText.Wide(info)
                         + (_acceleratedDiskNumbers.Contains(info.DiskNumber)
                             ? Locale.T("selectDisk.item.accelerating")
                             : string.Empty),
                     Detail = detail,
-                    Preselect = identitiesToPreselect.Count > 0 && MatchesIdentity(info, identitiesToPreselect),
+                    Preselect = preselect,
                 });
             }
 
-            // 列表顺序按盘符排：有盘符的在前（按首盘符字母升序），无盘符的次之，脱机的最后。
-            // 预选下标必须在**排序之后**再算，否则会指到别的盘上。
             _entries.Sort(CompareEntries);
-
-            var preselect = new List<int>();
+            int preselectIndex = -1;
             for (int i = 0; i < _entries.Count; i++)
             {
-                if (_entries[i].Preselect) preselect.Add(i);
+                if (_entries[i].Preselect) { preselectIndex = i; break; }
             }
-
-            FinishFill(preselect);
+            FinishFill(preselectIndex);
         }
 
         /// <summary>
@@ -288,47 +202,9 @@ namespace FlyDisk
         private static string FirstDriveLetter(Entry entry) =>
             entry.Local is { DriveLetters.Count: > 0 } local ? local.DriveLetters[0] : string.Empty;
 
-        /// <summary>该盘的身份串是否在预选清单里（身份串的生成与比对都走同一处，见 DescribeIdentity）</summary>
-        private static bool MatchesIdentity(PhysicalDiskInfo info, IReadOnlyList<string> identities)
+        /// <summary>通用外壳：各模式只给标题。</summary>
+        private PickerForm(string titleKey)
         {
-            string identity = PhysicalDiskHandle.DescribeIdentity(info);
-            for (int i = 0; i < identities.Count; i++)
-            {
-                if (string.Equals(identities[i], identity, StringComparison.Ordinal)) return true;
-            }
-            return false;
-        }
-
-        /// <summary>
-        /// 通用外壳：各模式只给标题。**顶部不再有任何提示行**（2026-10-11 删掉了这个功能）——
-        /// 原来那句「重新联机」的说明改放下方信息区（见本地构造函数的 <c>offlineOnly</c> 分支）。
-        /// </summary>
-        /// <param name="titleKey">窗口标题的文案键</param>
-        /// <param name="multiSelect">
-        /// true = 多选（「启动加速」）：列表换成 <see cref="CheckedListBox"/>，**勾选复选框**即选择多块盘。
-        /// </param>
-        private PickerForm(string titleKey, bool multiSelect = false)
-        {
-            _multiSelect = multiSelect;
-
-            if (multiSelect)
-            {
-                // CheckOnClick：单击复选框就切换勾选。行的"选中"只用来决定右侧显示哪块盘的详情，
-                // 不再承担"选了哪些盘"的语义——所以不需要 MultiExtended，也就不需要 Ctrl/Shift。
-                var checkedList = new CheckedListBox
-                {
-                    CheckOnClick = true,
-                    SelectionMode = SelectionMode.One,
-                };
-                checkedList.ItemCheck += OnItemCheck;
-                _checkedList = checkedList;
-                _list = checkedList;
-            }
-            else
-            {
-                _list = new ListBox();
-            }
-
             Text = Locale.T(titleKey);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false;
@@ -343,8 +219,7 @@ namespace FlyDisk
             // 条目不再走自绘换行（试过 DrawMode.OwnerDrawVariable 始终没折行，已放弃）：
             // 行内也不再拼"不能加速"的长尾巴，改由下方盘信息区顶部统一列 ❌ 原因，行本身保持一行放得下。
             _list.SelectedIndexChanged += (s, e) => UpdateSelection();
-            // 多选下双击不做"直接确定"：双击会先触发两次勾选切换，再确认太容易误触
-            _list.DoubleClick += (s, e) => { if (!_multiSelect && _ok.Enabled) Accept(); };
+            _list.DoubleClick += (s, e) => { if (_ok.Enabled) Accept(); };
 
             // 信息区：只读、可滚动——"不能加速"的原因可能有好几条，超出高度的靠滚动看
             _detail.Location = new Point(12, 198);
@@ -371,7 +246,7 @@ namespace FlyDisk
             CancelButton = _cancel;
         }
 
-        private void FinishFill(IReadOnlyList<int> preselect)
+        private void FinishFill(int preselect)
         {
             foreach (Entry entry in _entries) _list.Items.Add(entry.Text);
 
@@ -381,21 +256,9 @@ namespace FlyDisk
                 return;
             }
 
-            if (_multiSelect && _checkedList != null)
+            if (preselect >= 0)
             {
-                // 多选：把配置里记着的那些盘逐个**勾上**（复选框才是"选了哪几块盘"的依据）
-                foreach (int index in preselect)
-                {
-                    if (index >= 0 && index < _checkedList.Items.Count) _checkedList.SetItemChecked(index, true);
-                }
-
-                // 行高亮只用于显示详情：优先预选的第一块，否则第一块可加速的盘
-                int highlight = preselect.Count > 0 ? preselect[0] : _entries.FindIndex(e => e.Selectable);
-                _list.SelectedIndex = highlight >= 0 ? highlight : 0;
-            }
-            else if (preselect.Count > 0 && preselect[0] >= 0)
-            {
-                _list.SelectedIndex = preselect[0];
+                _list.SelectedIndex = preselect;
             }
             else
             {
@@ -417,9 +280,7 @@ namespace FlyDisk
         /// - **本程序所在盘**：整盘脱机会把本程序（连同配置/日志/L2 容器）一起送走；
         /// - **分页文件所在盘**：整盘脱机会让内核换页失败、当场蓝屏（KERNEL_DATA_INPAGE_ERROR 0x7A）。
         ///
-        /// **L2 缓存所在盘不在这里**：它取决于"本次勾选了哪些盘"，由
-        /// <see cref="RefreshConflictState"/> 动态计算——配置里别的盘用 L2 不该拦住本次选择。
-        ///
+        /// **L2 缓存所在盘**由构造函数按配置的缓存卷单独追加。
         /// 系统盘 / 程序盘 / 分页文件盘三者与引擎启动校验、L2 校验/修复共用
         /// <see cref="PhysicalDiskHandle.DescribeTargetDiskBlockReason"/> 的同一条判据
         /// （<paramref name="pageFileDiskNumbers"/> 由调用方一次性算好再传进来，避免逐盘重复全机扫描）。
@@ -510,127 +371,10 @@ namespace FlyDisk
             UpdateSelection();
         }
 
-        /// <summary>
-        /// 多选：按**当前勾选组合**重算每块盘的 L2 冲突与明细。
-        ///
-        /// 规则只有一条：**同一次加速里，不能既选某块盘、又选承载它 L2 缓存的那块盘**。
-        /// 配置里别的盘用 L2 不影响本次选择；两块盘互相不沾 L2 就可以一起加速。
-        /// </summary>
-        private void RefreshConflictState()
-        {
-            if (!_multiSelect || _checkedList == null) return;
-
-            var checkedNumbers = new HashSet<int>();
-            var checkedIdentities = new List<string>();
-            foreach (int checkedIndex in _checkedList.CheckedIndices)
-            {
-                if (checkedIndex < 0 || checkedIndex >= _entries.Count) continue;
-                Entry entry = _entries[checkedIndex];
-                PhysicalDiskInfo? checkedLocal = entry.Local;
-                if (checkedLocal == null) continue;
-                checkedNumbers.Add(checkedLocal.DiskNumber);
-                if (entry.Identity.Length > 0) checkedIdentities.Add(entry.Identity);
-            }
-
-            foreach (Entry entry in _entries)
-            {
-                PhysicalDiskInfo? local = entry.Local;
-                if (local == null) continue;
-                if (entry.OfflineOnly)
-                {
-                    entry.CurrentReasons = entry.BaseBlockReasons;
-                    continue;
-                }
-
-                var reasons = new List<string>(entry.BaseBlockReasons);
-
-                int ownL2 = -1;
-                bool hasOwnL2 = entry.Identity.Length > 0 &&
-                                _l2CacheDiskByTarget.TryGetValue(entry.Identity, out ownL2);
-
-                // ①′ L2 配在自己盘上（非法配置）：无论勾没勾别的盘，它都不能作为加速目标
-                if (hasOwnL2 && ownL2 == local.DiskNumber)
-                {
-                    reasons.Add(Locale.T("selectDisk.reason.l2CacheDisk"));
-                }
-                // ① 这块盘自己的 L2 缓存落在另一块**已勾选**的盘上（勾了它就没法同时加速那个缓存盘）
-                else if (hasOwnL2 && checkedNumbers.Contains(ownL2))
-                {
-                    reasons.Add(Locale.T("selectDisk.reason.l2TargetConflict"));
-                }
-
-                // ② 这块盘是某个**已勾选**盘的 L2 缓存盘
-                foreach (string otherIdentity in checkedIdentities)
-                {
-                    if (string.Equals(otherIdentity, entry.Identity, StringComparison.Ordinal)) continue;
-                    if (_l2CacheDiskByTarget.TryGetValue(otherIdentity, out int l2Disk) &&
-                        l2Disk == local.DiskNumber)
-                    {
-                        reasons.Add(Locale.T("selectDisk.reason.l2CacheDisk"));
-                        break;
-                    }
-                }
-
-                entry.CurrentReasons = reasons;
-                entry.Detail = BuildLocalDetail(local, reasons, entry.ShowAccelerationHints);
-                entry.Selectable = !entry.Detail.Exists(line => line.IsError);
-            }
-        }
-
         private void UpdateSelection()
         {
             int index = _list.SelectedIndex;
             bool hasSelection = index >= 0 && index < _entries.Count;
-
-            if (_multiSelect)
-            {
-                // 多选：**勾选状态**决定"选了哪些盘"；行高亮只决定右侧显示哪块盘的详情。
-                RefreshConflictState();
-                _ok.Enabled = CheckedAllSelectable();
-                if (_detailReady)
-                {
-                    if (!hasSelection)
-                    {
-                        ShowDetail(new List<DetailLine> { new(Locale.T(_emptyTextKey), false) });
-                        return;
-                    }
-
-                    // 顶部先聚合**所有已勾选盘**的报错（不管当前高亮的是哪块），
-                    // 这样"勾了 A 之后 B 变成冲突"时，用户不用逐行点开也能看见。
-                    var lines = new List<DetailLine>();
-                    foreach (int checkedIndex in _checkedList.CheckedIndices)
-                    {
-                        if (checkedIndex < 0 || checkedIndex >= _entries.Count) continue;
-                        Entry checkedEntry = _entries[checkedIndex];
-                        PhysicalDiskInfo? checkedLocal = checkedEntry.Local;
-                        if (checkedLocal == null) continue;
-                        foreach (string reason in checkedEntry.CurrentReasons)
-                        {
-                            lines.Add(new DetailLine(
-                                Locale.T("selectDisk.detail.issuePrefix", DiskText.Short(checkedLocal.DiskNumber))
-                                + reason, true));
-                        }
-                    }
-
-                    if (lines.Count > 0)
-                    {
-                        lines.Insert(0, new DetailLine(Locale.T("selectDisk.detail.selectedIssues"), false));
-                        lines.Add(new DetailLine(string.Empty, false));
-                    }
-
-                    // 再显示当前高亮那块盘的完整明细。**报错行一律不再在这里出现**：
-                    // 所有"会阻止启动"的原因统一在上面的聚合区展示，避免同一句话出现两遍。
-                    Entry highlighted = _entries[index];
-                    foreach (DetailLine line in highlighted.Detail)
-                    {
-                        if (line.IsError) continue;
-                        lines.Add(line);
-                    }
-
-                    ShowDetail(lines);
-                }
-                return;
-            }
 
             if (!hasSelection)
             {
@@ -642,38 +386,6 @@ namespace FlyDisk
             Entry entry = _entries[index];
             _ok.Enabled = entry.Selectable;
             if (_detailReady) ShowDetail(entry.Detail);
-        }
-
-        /// <summary>
-        /// 多选：勾选状态变化后刷新信息区与「确定」的可用性。
-        ///
-        /// **勾选本身永远允许**（包括 ❌ 不可加速的盘）：错误统一在信息区聚合展示，
-        /// 再由 <see cref="CheckedAllSelectable"/> 决定「确定」能不能点——不在复选框这一层拦截，
-        /// 否则用户看不到"为什么刚才没勾上"。
-        /// 勾选状态在 <see cref="ItemCheck"/> 返回后才真正落定，所以这里延后一拍再读 <see cref="CheckedListBox.CheckedIndices"/>。
-        /// </summary>
-        private void OnItemCheck(object? sender, ItemCheckEventArgs e)
-        {
-            if (_checkedList == null) return;
-
-            // 构造期（FinishFill 里的 SetItemChecked）还没有窗口句柄，不能 BeginInvoke；
-            // 构造末尾会统一 UpdateSelection 一次。
-            if (IsHandleCreated) BeginInvoke(new Action(UpdateSelection));
-        }
-
-        /// <summary>多选模式下：勾选的项是否全都可选（且至少勾选一项）</summary>
-        private bool CheckedAllSelectable()
-        {
-            if (_checkedList == null) return false;
-
-            bool any = false;
-            foreach (int index in _checkedList.CheckedIndices)
-            {
-                if (index < 0 || index >= _entries.Count) continue;
-                if (!_entries[index].Selectable) return false;
-                any = true;
-            }
-            return any;
         }
 
         /// <summary>
@@ -752,33 +464,10 @@ namespace FlyDisk
 
         private void Accept()
         {
-            if (_multiSelect)
-            {
-                // 多选（「启动加速」）：把**勾选**的本机盘全部收下；一块都没勾就什么都不做（不关闭对话框）
-                SelectedDisks.Clear();
-                if (_checkedList != null)
-                {
-                    foreach (int index in _checkedList.CheckedIndices)
-                    {
-                        if (index < 0 || index >= _entries.Count) continue;
-                        Entry entry = _entries[index];
-                        if (!entry.Selectable || entry.Local == null) continue;
-                        SelectedDisks.Add(entry.Local);
-                    }
-                }
-                if (SelectedDisks.Count == 0) return;
+            int index = _list.SelectedIndex;
+            if (index < 0 || index >= _entries.Count || !_entries[index].Selectable) return;
 
-                // 单值这个属性仍保留：多选模式下 = 勾选顺序中的第一块（列表顺序），方便只看一块的调用方
-                SelectedDisk = SelectedDisks[0];
-            }
-            else
-            {
-                int index = _list.SelectedIndex;
-                if (index < 0 || index >= _entries.Count || !_entries[index].Selectable) return;
-
-                SelectedDisk = _entries[index].Local;
-            }
-
+            SelectedDisk = _entries[index].Local;
             DialogResult = DialogResult.OK;
             Close();
         }

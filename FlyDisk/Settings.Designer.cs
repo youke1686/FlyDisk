@@ -62,14 +62,18 @@ namespace FlyDisk
             groupBoxCache = new GroupBox();
             groupBoxSsd = new GroupBox();
             lblL2Summary = new Label();
-            btnL2Manage = new Button();
+            chkEnableSsd = new CheckBox();
+            lblL2Volume = new Label();
+            cmbL2Volume = new ComboBox();
+            lblL2Max = new Label();
+            numL2Max = new NumericUpDown();
             lblMemEstimate = new Label();
             groupBoxDisk = new GroupBox();
             label2 = new Label();
             txtListenAddress = new TextBox();
             lblListenPort = new Label();
             numListenPort = new NumericUpDown();
-            chkAutoIscsiLogin = new CheckBox();
+
             groupBoxAdvancedL1 = new GroupBox();
             lblEvictionWindow = new Label();
             numEvictionWindow = new NumericUpDown();
@@ -234,30 +238,68 @@ namespace FlyDisk
             // 
             // groupBoxSsd
             groupBoxSsd.Controls.Add(lblL2Summary);
-            groupBoxSsd.Controls.Add(btnL2Manage);
+            groupBoxSsd.Controls.Add(chkEnableSsd);
+            groupBoxSsd.Controls.Add(lblL2Volume);
+            groupBoxSsd.Controls.Add(cmbL2Volume);
+            groupBoxSsd.Controls.Add(lblL2Max);
+            groupBoxSsd.Controls.Add(numL2Max);
             groupBoxSsd.Location = new Point(20, 285);
             groupBoxSsd.Name = "groupBoxSsd";
             groupBoxSsd.Size = new Size(400, 140);
             groupBoxSsd.TabIndex = 1;
             groupBoxSsd.TabStop = false;
-            groupBoxSsd.Text = "SSD 二级缓存（L2，每盘独立配置）";
+            groupBoxSsd.Text = "SSD 二级缓存（L2）";
+            // 
+            // chkEnableSsd
+            chkEnableSsd.AutoSize = true;
+            chkEnableSsd.Location = new Point(15, 28);
+            chkEnableSsd.Name = "chkEnableSsd";
+            chkEnableSsd.Size = new Size(200, 21);
+            chkEnableSsd.TabIndex = 0;
+            chkEnableSsd.Text = "启用 L2 缓存（SSD）";
+            chkEnableSsd.UseVisualStyleBackColor = true;
+            // 
+            // lblL2Volume
+            lblL2Volume.AutoSize = true;
+            lblL2Volume.Location = new Point(15, 60);
+            lblL2Volume.Name = "lblL2Volume";
+            lblL2Volume.Size = new Size(70, 17);
+            lblL2Volume.TabIndex = 1;
+            lblL2Volume.Text = "缓存卷:";
+            // 
+            // cmbL2Volume
+            cmbL2Volume.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbL2Volume.FormattingEnabled = true;
+            cmbL2Volume.Location = new Point(95, 56);
+            cmbL2Volume.Name = "cmbL2Volume";
+            cmbL2Volume.Size = new Size(130, 25);
+            cmbL2Volume.TabIndex = 2;
+            // 
+            // lblL2Max
+            lblL2Max.AutoSize = true;
+            lblL2Max.Location = new Point(240, 60);
+            lblL2Max.Name = "lblL2Max";
+            lblL2Max.Size = new Size(105, 17);
+            lblL2Max.TabIndex = 3;
+            lblL2Max.Text = "容量上限 (GiB):";
+            // 
+            // numL2Max
+            numL2Max.DecimalPlaces = 0;
+            numL2Max.Location = new Point(348, 56);
+            numL2Max.Maximum = new decimal(new int[] { 4096, 0, 0, 0 });
+            numL2Max.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
+            numL2Max.Name = "numL2Max";
+            numL2Max.Size = new Size(40, 23);
+            numL2Max.TabIndex = 4;
+            numL2Max.Value = new decimal(new int[] { 8, 0, 0, 0 });
             // 
             // lblL2Summary
             lblL2Summary.AutoSize = false;
-            lblL2Summary.Location = new Point(15, 32);
+            lblL2Summary.Location = new Point(15, 92);
             lblL2Summary.Name = "lblL2Summary";
-            lblL2Summary.Size = new Size(370, 40);
-            lblL2Summary.TabIndex = 0;
-            lblL2Summary.Text = "尚未配置 L2";
-            // 
-            // btnL2Manage
-            btnL2Manage.Location = new Point(15, 105);
-            btnL2Manage.Name = "btnL2Manage";
-            btnL2Manage.Size = new Size(120, 28);
-            btnL2Manage.TabIndex = 1;
-            btnL2Manage.Text = "L2 管理";
-            btnL2Manage.UseVisualStyleBackColor = true;
-            btnL2Manage.Click += btnL2Manage_Click;
+            lblL2Summary.Size = new Size(370, 36);
+            lblL2Summary.TabIndex = 5;
+            lblL2Summary.Text = "未启用 L2：仅使用内存缓存。";
             //
             // lblMemEstimate
             //
@@ -276,7 +318,6 @@ namespace FlyDisk
             groupBoxDisk.Controls.Add(txtListenAddress);
             groupBoxDisk.Controls.Add(lblListenPort);
             groupBoxDisk.Controls.Add(numListenPort);
-            groupBoxDisk.Controls.Add(chkAutoIscsiLogin);
             groupBoxDisk.Location = new Point(440, 20);
             groupBoxDisk.Name = "groupBoxDisk";
             groupBoxDisk.Size = new Size(400, 150);
@@ -315,14 +356,6 @@ namespace FlyDisk
             numListenPort.TabIndex = 3;
             numListenPort.Value = new decimal(new int[] { 3260, 0, 0, 0 });
             // 
-            // chkAutoIscsiLogin
-            chkAutoIscsiLogin.AutoSize = true;
-            chkAutoIscsiLogin.Location = new Point(15, 105);
-            chkAutoIscsiLogin.Name = "chkAutoIscsiLogin";
-            chkAutoIscsiLogin.Size = new Size(330, 21);
-            chkAutoIscsiLogin.TabIndex = 4;
-            chkAutoIscsiLogin.Text = "启用自动 iSCSI 登录（关闭后需手动挂载）";
-            chkAutoIscsiLogin.UseVisualStyleBackColor = true;
             // 
             // groupBoxAdvancedL1
             groupBoxAdvancedL1.Controls.Add(lblEvictionWindow);
@@ -529,14 +562,18 @@ namespace FlyDisk
         private GroupBox groupBoxCache;
         private GroupBox groupBoxSsd;
         private Label lblL2Summary;
-        private Button btnL2Manage;
+        private CheckBox chkEnableSsd;
+        private Label lblL2Volume;
+        private ComboBox cmbL2Volume;
+        private Label lblL2Max;
+        private NumericUpDown numL2Max;
         private Label lblMemEstimate;
         private GroupBox groupBoxDisk;
         private Label label2;
         private TextBox txtListenAddress;
         private Label lblListenPort;
         private NumericUpDown numListenPort;
-        private CheckBox chkAutoIscsiLogin;
+
         private GroupBox groupBoxAdvancedL1;
         private Label lblEvictionWindow;
         private NumericUpDown numEvictionWindow;

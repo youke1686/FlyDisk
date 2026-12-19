@@ -78,19 +78,6 @@ namespace FlyDisk.Engine
         /// <summary>克隆盘号（未加速 / 已停止时为空）</summary>
         public IReadOnlyList<int> CloneDiskNumbers => _cloneDiskNumbers;
 
-        /// <summary>
-        /// 手动挂载模式下的基线：target 启动时系统里已有的盘号。用户在「iSCSI 发起程序」里
-        /// 手动登录后，新出现的差集才是克隆盘；<see cref="Target_OnAuthorizationRequest"/> 用它触发一次检查。
-        /// </summary>
-        private HashSet<int>? _manualDisksBeforeMount;
-        private int _manualCloneCheckStarted;
-
-        /// <summary>
-        /// 手动挂载后发现克隆盘异常（脱机 / 只读 / 未出现）时抛出已本地化的说明，供界面写入主日志。
-        /// 自动挂载模式不走它（那边由 <see cref="IscsiCloneCheckException"/> 统一处理）。
-        /// </summary>
-        public event Action<string>? OnCloneDiskIssue;
-
         /// <summary>W8.2-5：写回路径背压/排空等待超时导致健康降级（工作线程触发）。</summary>
         public event Action<string>? OnWriteBackDegraded;
 
@@ -128,8 +115,6 @@ namespace FlyDisk.Engine
 
         private ISCSITarget? _target;
         private ISCSIServer? _server;
-        // W8.1：并行外壳（ParallelTarget=true 时才创建；停止时用它把时延分解写进日志）
-        private ScsiParallelTarget? _targetShim;
         private VirtualSCSITarget? _virtualTarget;
         private readonly object _lifecycleLock = new();
         private int _cleanupPending;
@@ -170,24 +155,6 @@ namespace FlyDisk.Engine
         private const int IdleLogIntervalMs = 60000;
 
         /// <summary>
-        /// W8.2-4（B-1）：关机路径刷写预算默认值（毫秒）。由 2 s 放宽到 15 s，给机械盘一次真实
-        /// 脏页积压留余量；可用 <see cref="DiskConfig.ShutdownFlushBudgetMs"/> 配置，夹到 [1 s, 60 s]。
-        /// </summary>
-        internal const int DefaultShutdownFlushBudgetMs = 15000;
-        internal const int MinShutdownFlushBudgetMs = 1000;
-        internal const int MaxShutdownFlushBudgetMs = 60000;
-
-        /// <summary>把配置的关机刷写预算规整到安全范围（0/负数按默认 15 s）</summary>
-        internal static int ClampShutdownFlushBudgetMs(int configuredMs)
-        {
-            int value = configuredMs <= 0 ? DefaultShutdownFlushBudgetMs : configuredMs;
-            return Math.Clamp(value, MinShutdownFlushBudgetMs, MaxShutdownFlushBudgetMs);
-        }
-
-        /// <summary>当前配置生效的关机刷写预算（毫秒）</summary>
-        public int EffectiveShutdownFlushBudgetMs => ClampShutdownFlushBudgetMs(_config.ShutdownFlushBudgetMs);
-
-        /// <summary>
         /// 发起端：target 起来之后自动把盘挂回系统视野、停止时自动摘除（见 后续待办.md 待办 3）。
         /// 本程序同时是目标端与发起端，两条链各走各的（TalAloni 服务器 ↔ iscsidsc 客户端）。
         /// </summary>
@@ -224,7 +191,7 @@ namespace FlyDisk.Engine
         /// <summary>监听端点文本（如 "127.0.0.1:3260"）</summary>
         public string ListenEndpoint => $"{_config.ListenAddress}:{_config.ListenPort}";
 
-        /// <summary>缓存引擎（未启动时为 null；Inspector 要的统计走 <see cref="CreateSnapshot"/>）</summary>
+        /// <summary>缓存引擎（未启动时为 null；状态栏统计走 <see cref="CreateSnapshot"/>）</summary>
         public CacheService? Cache => _cache;
 
         /// <summary>
@@ -303,20 +270,18 @@ namespace FlyDisk.Engine
 
         /// <summary>
         /// W6-3：掉电保护开启时，日志放在该盘 L2 缓存目录（<卷根>\FlyDisk.Cache\<身份散列>\wb.journal）。
-        /// 没有 L2 卷就**不静默降级**：直接拒绝启动，让用户去「L2 管理」配置或取消掉电保护。
+        /// 没有配置 L2 卷就**不静默降级**：直接拒绝启动。
         /// </summary>
         private string? ResolveJournalPath(BlockSourceInfo info, CachePolicy policy, long identityHash)
         {
             if (!policy.JournalEnabled) return null;
 
-            L2DiskConfig? entry = L2DiskConfig.Find(_config.L2Disks, _diskIdentity ?? string.Empty);
-            if (entry == null || string.IsNullOrWhiteSpace(entry.CacheVolume))
+            if (string.IsNullOrWhiteSpace(_config.SsdCacheVolume))
             {
                 throw new IOException(Locale.T("engine.journal.noVolume"));
             }
 
-            long identity = entry.OwnerHash != 0 ? entry.OwnerHash : identityHash;
-            string directory = SsdCacheService.GetDiskCacheDirectory(entry.CacheVolume, identity);
+            string directory = SsdCacheService.GetDiskCacheDirectory(_config.SsdCacheVolume, identityHash);
             try
             {
                 Directory.CreateDirectory(directory);
@@ -462,20 +427,10 @@ namespace FlyDisk.Engine
             _cache = new CacheService(_config, info, geometry, policy, replayRanges);
             string? journalPath = ResolveJournalPath(info, policy, identityHash);
 
-            // W8.1：读路径拆不拆、源盘能并发几个，一次算清交给 LUN 后端。
-            // 0 = 不拆（走 W7 的整条持锁串行读）；块源自己声明能并发几个是硬上限（远程 / 同步句柄都是 1）。
-            int parallelSourceIo = 0;
-            if (_config.ParallelTarget)
-            {
-                parallelSourceIo = Math.Max(1, Math.Min(_config.ParallelIo, source.MaxConcurrentIo));
-                LogService.DebugFile($"[W8.1] 读路径三分相已启用：源盘并发 {parallelSourceIo}" +
-                                     $"（配置 {_config.ParallelIo}，块源上限 {source.MaxConcurrentIo}）");
-            }
-
             try
             {
                 _disk = new CachedPhysicalDisk(source, _cache, geometry.BlockSize, policy, journalPath,
-                    parallelSourceIo, identityHash, _journalReplayedBlocks, _journalDirtyLedgerRequired);
+                    identityHash, _journalReplayedBlocks, _journalDirtyLedgerRequired);
                 _disk.OnWriteBackDegraded += reason => OnWriteBackDegraded?.Invoke(reason);
             }
             catch
@@ -514,27 +469,12 @@ namespace FlyDisk.Engine
             }
 
             // W6-2（P3）：极速模式写回时向 Windows 报告 WCE=1；安全模式仍是写透传（WCE=0）。
-            // ⚠ 必须设在**内层** VirtualSCSITarget 上：ISCSITarget.WriteCacheEnabled 的 setter 只认
-            //    VirtualSCSITarget，外面包了 ScsiParallelTarget 以后它会静默变成空操作——那等于
-            //    我们做 RAM 写回、却告诉 Windows"没有写缓存"，FLUSH 就不再被当回事（丢数据级别）。
             bool writeBack = _config.RuntimePolicy?.Write == WritePolicy.Deferred;
             VirtualSCSITarget virtualTarget = new VirtualSCSITarget(new List<Disk> { _disk });
             virtualTarget.WriteCacheEnabled = writeBack;
             _virtualTarget = virtualTarget;
 
-            // W8.1：并行外壳默认关闭。P0 阶段它与库的 SCSITarget 同构（单 worker、严格 FIFO），
-            // 只多记"排队等了多久 / 执行花了多久"；命令类型分流、读路径出锁都留给 P1/P2。
-            ScsiParallelTarget? parallelShim = null;
-            SCSITargetInterface scsiTarget = virtualTarget;
-            if (_config.ParallelTarget)
-            {
-                int readWorkers = Math.Clamp(_config.ParallelWorkers, 1, 16);
-                parallelShim = new ScsiParallelTarget(virtualTarget, readWorkers);
-                scsiTarget = parallelShim;
-                LogService.DebugFile($"[W8.1] 并行目标已启用：读 worker {readWorkers}（其余命令仍单线程 FIFO）");
-            }
-
-            var target = new ISCSITarget(_config.TargetIqn, scsiTarget);
+            var target = new ISCSITarget(_config.TargetIqn, virtualTarget);
             target.WriteCacheEnabled = writeBack;
             target.OnStandardInquiry += Target_OnStandardInquiry;
             target.OnUnitSerialNumberInquiry += Target_OnUnitSerialNumberInquiry;
@@ -544,13 +484,12 @@ namespace FlyDisk.Engine
             var server = new ISCSIServer();
             // 先登记所有者：Start 部分成功后抛异常时，StopCore 也能关闭监听器。
             _target = target;
-            _targetShim = parallelShim;
             _server = server;
             server.OnLogEntry += Server_OnLogEntry;
             server.AddTarget(target);
 
             // 基线必须在 listen **之前**取：手动挂载是用户点了 iSCSI 发起程序就可能立刻连上的，
-            // 若在 Start 之后再扫描，极短窗口内的登录会看到 _manualDisksBeforeMount == null 而漏检。
+            // 必须在启动 target 之前取好，否则登录瞬间的新盘差集会算错。
             HashSet<int> disksBeforeMount = CaptureDisksBeforeMount(info);
 
             server.Start(new IPEndPoint(IPAddress.Parse(_config.ListenAddress), _config.ListenPort));
@@ -566,36 +505,22 @@ namespace FlyDisk.Engine
             _lastSourceReadOnly = null;
             TraceSourceDiskAttributes();
 
-            // 登录前系统视野的基线已在 listen 之前取好（见上）；这里只复位手动模式状态。
-            _manualDisksBeforeMount = null;
-            Interlocked.Exchange(ref _manualCloneCheckStarted, 0);
-
-            // 自动登录可以关闭（设置里「启用自动 iSCSI 登录」）：关闭时 target 照常 listen，
-            // 由用户到「iSCSI 发起程序」里手动挂载；挂载成功后同样要检查克隆盘是否被系统判为冗余路径。
-            if (_config.EnableAutoIscsiLogin)
+            bool mounted = _initiator.Connect(_config.TargetIqn, _config.ListenAddress, _config.ListenPort,
+                out string mountError);
+            if (!mounted)
             {
-                bool mounted = _initiator.Connect(_config.TargetIqn, _config.ListenAddress, _config.ListenPort,
-                    out string mountError);
-                if (!mounted)
-                {
-                    throw new IscsiAutoLoginException(
-                        Locale.T("engine.start.autoLoginFailed", mountError, _config.TargetIqn, ListenEndpoint));
-                }
-
-                // 登录完成后立刻复核：克隆盘从这一刻起进入系统视野；源盘的脱机若被系统回滚成联机，
-                // 这里（以及运行期随每秒快照的复核）会记下「脱机 是→否」的变化，作为"倒置"的现场证据。
-                TraceSourceDiskAttributes();
-
-                // 克隆盘进系统视野后检查它有没有被系统保持脱机 / 只读（"被判为源盘的冗余路径"就是这种表现）。
-                // **不通过就抛专用异常** ⇒ 调用方整批终止（这是"加速完了盘却用不了"唯一的自动发现点）。
-                string? cloneProblem = CheckCloneDisk(disksBeforeMount);
-                if (cloneProblem != null) throw new IscsiCloneCheckException(cloneProblem);
+                throw new IscsiAutoLoginException(
+                    Locale.T("engine.start.autoLoginFailed", mountError, _config.TargetIqn, ListenEndpoint));
             }
-            else
-            {
-                _manualDisksBeforeMount = disksBeforeMount;
-                LogService.DebugFile("自动 iSCSI 登录已关闭（由用户手动挂载；登录后会在 OnAuthorizationRequest 里检查克隆盘）");
-            }
+
+            // 登录完成后立刻复核：克隆盘从这一刻起进入系统视野；源盘的脱机若被系统回滚成联机，
+            // 这里（以及运行期随每秒快照的复核）会记下「脱机 是→否」的变化，作为"倒置"的现场证据。
+            TraceSourceDiskAttributes();
+
+            // 克隆盘进系统视野后检查它有没有被系统保持脱机 / 只读（"被判为源盘的冗余路径"就是这种表现）。
+            // **不通过就抛专用异常** ⇒ 调用方整批终止（这是"加速完了盘却用不了"唯一的自动发现点）。
+            string? cloneProblem = CheckCloneDisk(disksBeforeMount);
+            if (cloneProblem != null) throw new IscsiCloneCheckException(cloneProblem);
 
             return EngineResult.Success;
         }
@@ -629,8 +554,7 @@ namespace FlyDisk.Engine
         /// <summary>
         /// 摘除自动挂载会话；失败时重试，共 3 次，时间点 <b>0s / 0.5s / 1s</b>。
         ///
-        /// 只在**正常停止**用：关机路径（<see cref="StopForShutdownCore"/>）仍只试一次，
-        /// 避免拖慢关机。3 次都失败时保持原行为——后续的连接守卫会拒绝停止。
+        /// 3 次都失败时保持原行为——后续的连接守卫会拒绝停止。
         /// </summary>
         /// <returns>是否已把自动挂载的会话摘掉（<c>false</c> = 三次都失败）</returns>
         private bool DisconnectInitiatorWithRetry()
@@ -780,110 +704,6 @@ namespace FlyDisk.Engine
             => PhysicalDiskHandle.TryOnline(diskNumber, out string error, isClone: true) ? null : error;
 
         /// <summary>
-        /// 停机前确认克隆盘还在系统里。盘号会因拔插 / 会话变化被别的盘复用，
-        /// 绝不能因为一个过期的盘号去刷**别人的卷**（刷写本身无害，但会让停止无缘无故变慢或被拒）。
-        /// 探测失败就跳过这块盘：盘都不在了，也就没有"它的卷"要刷。
-        /// </summary>
-        private static bool TryProbeCloneDisk(int diskNumber)
-        {
-            try
-            {
-                PhysicalDiskInfo info = PhysicalDiskHandle.Probe(diskNumber, logDetails: false);
-                LogService.DebugFile($"停止前确认：克隆盘 {diskNumber} 在系统里（{info.Model}，" +
-                                     $"{info.SizeBytes / 1024 / 1024 / 1024} GiB，联机={(info.IsOnline ? "是" : "否")}）");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"停止前确认：克隆盘 {diskNumber} 探测失败，跳过刷写（{ex.Message}）");
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 关机路径的**尽力**刷写：不拒绝、不重试，只把"刷干净了没有"如实报给调用方。
-        /// 刷不干净不算错误（关机不能因为一块盘卡住就不走），代价是账本按脏提交。
-        /// </summary>
-        private bool FlushCloneVolumesForShutdown()
-        {
-            try
-            {
-                int budgetMs = EffectiveShutdownFlushBudgetMs;
-                bool allFlushed = true;
-                foreach (int diskNumber in _cloneDiskNumbers.ToArray())
-                {
-                    if (!TryProbeCloneDisk(diskNumber)) continue;
-
-                    // B-1：预算放宽到默认 15 s，并等刷写线程真正退出后再返回，
-                    // 避免随后拆 target 时还有线程握着克隆卷句柄。
-                    CloneVolumeFlushResult flush = CloneVolumeFlush.FlushDisk(diskNumber, budgetMs,
-                        waitForThreadExit: true);
-                    if (flush.Kind == CloneVolumeFlushKind.Ok || flush.Kind == CloneVolumeFlushKind.NoVolume) continue;
-
-                    allFlushed = false;
-                    LogService.DebugFile($"关机停止：克隆盘 {diskNumber} 没能刷空（{flush.Kind}，预算 {budgetMs} ms）：{flush.Detail}");
-                }
-                return allFlushed;
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"关机停止：刷写克隆卷时异常（继续收尾）：{ex.Message}");
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// **关机 / 重启 / 注销**时的有序收尾（由界面层在 <c>CloseReason.WindowsShutDown</c> 分支调用）。
-        ///
-        /// 与 <see cref="Stop"/> 的区别有两处：① 这里**不做"有连接就拒绝停止"的守卫**；② 克隆卷只**尽力**刷写
-        /// （<see cref="EffectiveShutdownFlushBudgetMs"/> 预算、失败不拒绝），刷不干净就按脏账本落盘（W8.0）。理由是——关机时
-        /// L2 账本应尽量落盘，但前提是缓存表已经静止；因此即便发起程序登不出去，
-        /// 也中止 iSCSI 服务、掐断会话。若在途 IO 未能结束则跳过提交，让下次启动要求校验。
-        ///
-        /// 代价（已知且接受）：那块盘会在关机流程里被"意外移除"，挂着的 NTFS 可能丢掉尚未下发的写。
-        /// 依据是：Windows 本来就会在关机时拆掉这块盘，这里只是把这一刻提前；而运行中点「停止加速」
-        /// 绝不能这么干（那是用户操作、盘还要继续用）——两处口径刻意不同，见 <see cref="Stop"/>。
-        ///
-        /// **绝不外抛**：抛出去会被 <c>Application.ThreadException</c> 兜住并弹窗，反而卡住关机。
-        /// </summary>
-        /// <returns>是否完成了收尾（<c>false</c> = 收尾过程出错，进程照常退出）</returns>
-        public bool TryStopForShutdown()
-        {
-            lock (_lifecycleLock) return StopForShutdownCore();
-        }
-
-        private bool StopForShutdownCore()
-        {
-            if (!IsRunning) return !IsStopping;
-
-            try
-            {
-                // ⓪′ 【W8.0】关机前**尽力**把克隆卷刷空：设备还在，刷得动，能少一次"关机把卷硬摘掉"。
-                //    这一步不拒绝、不抛出：关机不能因为一块盘不肯闲着就不走。刷不干净就按脏账本落盘。
-                bool volumesFlushed = FlushCloneVolumesForShutdown();
-
-                // 先按正常路径摘一次自动挂载的会话（登不出去也不影响后面）。结果只用于日志区分。
-                _initiator.Disconnect();
-                bool orderlyUnmount = !_initiator.IsMounted;
-
-                // 无论摘没摘干净，都走完整收尾：停 target（中止服务、掐断所有会话）→ 关 LUN 后端 →
-                // 判空闲（超时落脏账本）→ 等真正空闲 → 释放 → 关句柄（盘保持脱机）。
-                StopCore(restoreDeviceState: false, forceDirtyLedger: !volumesFlushed);
-
-                LogService.DebugFile(orderlyUnmount
-                    ? $"shutdown stop: orderly stop done; ledger={LastLedgerCommit}"
-                    : $"shutdown stop: forced stop (initiator logout failed); ledger={LastLedgerCommit}");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                // 关机路径**绝不外抛**：异常会被 ThreadException 兜住并弹窗，从而卡住关机。
-                LogService.DebugFile($"shutdown stop failed: {ex.Message}");
-                return false;
-            }
-        }
-
-        /// <summary>
         /// 【强制停止】不管前端、不看连接，直接掐断并收尾。
         ///
         /// 与 <see cref="Stop"/> 的差别：不做**卷刷写门**、不做连接守卫、不做空闲预检。
@@ -1021,14 +841,12 @@ namespace FlyDisk.Engine
         /// true = 把源盘恢复成打开前的样子（启动失败清理）；false = 盘保持脱机（盘归本程序管）。
         /// </param>
         /// <param name="forceDirtyLedger">
-        /// true = **不问空闲与否，一律按脏账本提交**。目前只有两个调用方这么做：
-        /// 强制停止（用户明知可能丢数据）、关机路径（克隆卷没刷干净）。
+        /// true = **不问空闲与否，一律按脏账本提交**（强制停止用）。
         /// </param>
         private DrainResult? StopCore(bool restoreDeviceState, bool forceDirtyLedger = false,
             Func<DrainResult, int>? drainPrompt = null)
         {
-            // ⓪ 自动挂载会话由调用方在进入 StopCore 之前摘除：
-            //    StopRunningCore 会按 0s / 0.5s / 1s 重试 3 次，StopForShutdownCore 只试一次。
+            // ⓪ 自动挂载会话由调用方在进入 StopCore 之前摘除（按 0s / 0.5s / 1s 重试 3 次）。
 
             // ⓪ 先停预热与运行期守卫：预热线程持有 IO 锁，必须等它退出再关缓存。
             StopPreheat();
@@ -1045,20 +863,7 @@ namespace FlyDisk.Engine
                 LogService.DebugFile($"停止 iSCSI 服务端时出错（继续收尾）：{ex.Message}");
             }
 
-            // W8.1：把本次会话的时延分解写一行（开关关着时至少给出回源统计）。
-            // 放在这里：target 已停、不会再有新命令，而 _disk 还没 Close、计数仍然有效。
-            LogParallelSummary();
-
-            // W8.2-7（B-4）：先停并行外壳并 Join worker，再停内层 SCSITarget worker，最后才关 LUN 后端；
-            // 原库 SCSITarget 的后台线程没有 Stop/Dispose，VirtualSCSITarget 也从未收尾 ⇒ 每次会话泄漏线程。
-            try
-            {
-                _targetShim?.Stop();
-            }
-            catch (Exception ex)
-            {
-                LogService.DebugFile($"停止并行 SCSI 外壳时出错（继续收尾）：{ex.Message}");
-            }
+            // W8.2-7（B-4）：停内层 SCSITarget worker（原库后台线程没有 Stop/Dispose），最后才关 LUN 后端。
             try
             {
                 _virtualTarget?.Stop();
@@ -1079,7 +884,6 @@ namespace FlyDisk.Engine
 
             _server = null;
             _target = null;
-            _targetShim = null;
             _virtualTarget = null;
             _disk = null;
             _cache = null;
@@ -1088,8 +892,6 @@ namespace FlyDisk.Engine
             _sourceInfo = null;
             _device = null;
             _cloneDiskNumbers.Clear();
-            _manualDisksBeforeMount = null;
-            Interlocked.Exchange(ref _manualCloneCheckStarted, 0);
 
             // ③ 判空闲：只用于决定账本是干净还是脏，不是等待的终点。
             //    双写守卫已冻结（源盘可能被系统联机 / 出现同签名盘）时，L2 同样不可信：
@@ -1238,7 +1040,7 @@ namespace FlyDisk.Engine
             try
             {
                 geometry = _config.RuntimeGeometry
-                           ?? BlockGeometry.ForDisk(_config, _diskIdentity, info.BytesPerSector, info.SizeBytes);
+                           ?? BlockGeometry.Minimal(info.BytesPerSector, info.SizeBytes);
             }
             catch (Exception ex)
             {
@@ -1361,14 +1163,8 @@ namespace FlyDisk.Engine
                 JournalEnabled = _config.RuntimePolicy?.JournalEnabled ?? false,
                 DeferredWindowMs = _config.RuntimePolicy?.DeferredWindowMs ?? 0,
                 StreamSampleEvery = _config.RuntimePolicy?.StreamSampleEvery ?? 0,
-                ReadAround = _config.RuntimePolicy?.ReadAround ?? false,
-                ReadAroundBlocks = _config.RuntimePolicy?.ReadAroundBlocks ?? 0,
                 TargetIqn = _config.TargetIqn,
                 ListenEndpoint = ListenEndpoint,
-                ParallelTargetActive = _targetShim != null,
-                ParallelWorkersEffective = _targetShim != null
-                    ? Math.Clamp(_config.ParallelWorkers, 1, 16)
-                    : 1,
                 ReadCommandsTotal = _disk?.ReadCommandsTotal ?? 0,
                 ReadSectorsTotal = _disk?.ReadSectorsTotal ?? 0,
                 ReadFullHitCommandsTotal = _disk?.ReadFullHitCommandsTotal ?? 0,
@@ -1952,126 +1748,11 @@ namespace FlyDisk.Engine
             args.Accept = true;
             LogService.DebugFile($"发起程序登录：{args.InitiatorName}（{args.InitiatorEndPoint}）");
             OnInitiatorConnected?.Invoke(args.InitiatorName, Convert.ToString(args.InitiatorEndPoint) ?? string.Empty);
-
-            // 手动挂载模式：登录事件就是"克隆盘应该出现了"的信号。不能在 target 工作线程上等
-            // （CheckCloneDisk 最多轮询 10 秒），交给线程池；检查会顺带尝试把脱机克隆盘联机一次。
-            if (!_config.EnableAutoIscsiLogin && _manualDisksBeforeMount != null &&
-                Interlocked.Exchange(ref _manualCloneCheckStarted, 1) == 0)
-            {
-                HashSet<int> before = _manualDisksBeforeMount;
-                _ = System.Threading.Tasks.Task.Run(() =>
-                {
-                    try
-                    {
-                        string? problem = CheckCloneDisk(before);
-                        if (problem == null)
-                        {
-                            LogService.DebugFile("手动挂载：克隆盘检查通过");
-                        }
-                        else
-                        {
-                            LogService.DebugFile($"手动挂载：{problem}");
-                            OnCloneDiskIssue?.Invoke(problem);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        LogService.DebugFile($"手动挂载：克隆盘检查异常（已忽略）：{ex.Message}");
-                    }
-                });
-            }
         }
 
         private void Target_OnSessionTermination(object? sender, SessionTerminationArgs args)
         {
             LogService.DebugFile($"会话结束：{args.InitiatorName}（原因：{args.Reason}）");
-
-            // 手动模式允许用户断开后再连；下一次登录要重新检查（上一次可能已把克隆盘联机）。
-            if (!_config.EnableAutoIscsiLogin) Interlocked.Exchange(ref _manualCloneCheckStarted, 0);
-        }
-
-        /// <summary>
-        /// 【W8.1 P0】停止时把本次会话的时延分解写一行诊断日志。
-        ///
-        /// 三个数是判断"瓶颈在哪"的全部依据：
-        /// * **排队均** —— 发起端压进来之后、我们开始处理之前等了多久。QD1 时应接近 0；
-        ///   它大说明 worker 忙不过来（并行化的收益就在这）。
-        /// * **执行均** —— 从开始处理到出结果，含缓存查找、拷贝与回源。与"排队"分开看，
-        ///   才知道慢在"我们的层"还是"没轮到"。
-        /// * **回源均** —— 其中真正花在物理盘上的部分。执行均 ≈ 缓存工作 + 回源均×回源占比。
-        ///
-        /// 与 diskspd 的端到端时延对照：端到端 − 执行均 ≈ TCP 回环 + PDU 编解码 + 发送线程 + 发起端。
-        /// 这个差值决定了 P2（内联快路）能把 QD1 压到多少。
-        /// </summary>
-        private void LogParallelSummary()
-        {
-            ScsiParallelTarget? shim = _targetShim;
-            CachedPhysicalDisk? disk = _disk;
-            if (shim == null && disk == null) return;
-
-            try
-            {
-                string commands = shim == null
-                    ? "命令统计：未启用并行外壳（ParallelTarget=false）"
-                    : $"命令 {shim.CommandCount} 条：排队均 {shim.AverageQueueWaitMicroseconds:F1} µs" +
-                      $"（峰值队列 {shim.PeakQueueDepth}），执行均 {shim.AverageExecMicroseconds:F1} µs";
-
-                string writeGroups = shim == null
-                    ? string.Empty
-                    : $"；写组 {shim.WriteGroupsTotal}（{shim.GroupedWriteRecordsTotal} 写）";
-
-                string phases = disk == null
-                    ? string.Empty
-                    : $"；三相 1/2/3 = {disk.AveragePhase1Microseconds:F1} / {disk.AveragePhase2Microseconds:F1}" +
-                      $" / {disk.AveragePhase3Microseconds:F1} µs；回填 {disk.FilledBlocksTotal} 块" +
-                      $"（放弃 {disk.StaleFillSkipsTotal}）；写回残留 {disk.PendingWriteBlocks} 块";
-
-                string fastPath = disk == null
-                    ? string.Empty
-                    : $"；快路 {disk.FastPathHitsTotal} 次 / 并行读 {disk.ParallelReadsTotal} 次" +
-                      $"（{disk.ParallelReadsTotal * 100.0 / Math.Max(1, shim?.CommandCount ?? 1):F1}% 的命令走并行）";
-
-                string source = disk == null
-                    ? string.Empty
-                    : $"；回源 {disk.SourceReadsTotal} 次 共 {disk.SourceReadBytesTotal / 1048576.0:F1} MiB" +
-                      $"，均 {disk.AverageSourceReadMicroseconds:F1} µs" +
-                      $"；写源 {disk.SourceWritesTotal} 次 共 {disk.SourceWriteBytesTotal / 1048576.0:F1} MiB" +
-                      $"，均 {disk.AverageSourceWriteMicroseconds:F1} µs";
-
-                // 块级命中分布：L1 命中 / L1 未命中 / L2 命中 —— 用来判定"到底是谁在服务这些读"
-                string hits = string.Empty;
-                CacheStats? snapshot = null;
-                if (disk != null && _cache != null)
-                {
-                    try
-                    {
-                        var s = new CacheStats();
-                        _cache.FillSnapshot(s);
-                        snapshot = s;
-                        hits = $"；块 L1 命中 {s.L1HitBlocksTotal} / 未命中 {s.L1MissBlocksTotal}" +
-                               $" / L2 命中 {s.SsdHitBlocksTotal}";
-                    }
-                    catch { /* 统计读不到不影响停止 */ }
-                }
-
-                // fork 侧的两个计数器：一条命令在我们这层之外还花了多少（接收解析 / 组包+发送）
-                ISCSIServer? server = _server;
-                string transport = server == null
-                    ? string.Empty
-                    : $"；接收 {server.ReceivedPduCount} 条 均 {server.AverageReceiveMicroseconds:F1} µs" +
-                      $"（解析 {server.AverageParseMicroseconds:F1} / 校验 {server.AverageValidateMicroseconds:F1}" +
-                      $" / 分发 {server.AverageDispatchMicroseconds:F1} / 入队 {server.AverageQueueMicroseconds:F1}）" +
-                      $"；发送 {server.SentPduCount} 条 均 {server.AverageSendMicroseconds:F1} µs" +
-                      $"（取响应 {server.AverageDequeueMicroseconds:F1} / 空判 {server.AveragePeekMicroseconds:F1}" +
-                      $" / 组包 {server.AverageBuildMicroseconds:F1} / 送 {server.AverageSendMicroseconds:F1}）";
-
-                LogService.DebugFile($"[W8.1 perf] {commands}{writeGroups}{fastPath}{phases}{hits}{transport}{source}");
-            }
-            catch (Exception ex)
-            {
-                // 诊断失败绝不影响停止
-                LogService.DebugFile($"停止：写并行统计时出错（已忽略）：{ex.Message}");
-            }
         }
 
         /// <summary>库自己的日志：只落盘 Information 及以上（Warning/Error/Critical/Information）。

@@ -85,12 +85,6 @@ namespace FlyDisk.Models
         /// <summary>L2 顺序流采样间隔（块）</summary>
         public int StreamSampleEvery { get; set; }
 
-        /// <summary>是否启用 read-around（仅极速）</summary>
-        public bool ReadAround { get; set; }
-
-        /// <summary>read-around 块数</summary>
-        public int ReadAroundBlocks { get; set; }
-
         /// <summary>本次会话是否安排了预热</summary>
         public bool PreheatEnabled { get; set; }
 
@@ -108,11 +102,6 @@ namespace FlyDisk.Models
 
         /// <summary>监听端点（如 127.0.0.1:3260），供 UI 提示用户到哪里连接</summary>
         public string ListenEndpoint { get; set; } = string.Empty;
-
-        /// <summary>W8.2-8：当前会话是否实际启用并行 SCSI 外壳（false = 库默认单 worker FIFO）。</summary>
-        public bool ParallelTargetActive { get; set; }
-        /// <summary>并行外壳生效的读 worker 数（库默认路径为 1）。</summary>
-        public int ParallelWorkersEffective { get; set; } = 1;
 
         // ===== 块 IO 计数（SCSI 命令级，来自 CachedPhysicalDisk）=====
 

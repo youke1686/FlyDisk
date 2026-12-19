@@ -47,7 +47,7 @@ namespace FlyDisk.Engine
         ///
         /// 默认 1 = 串行（现状：<see cref="PhysicalDiskHandle"/> 用一个文件指针 + 同步 ReadFile，
         /// 并发调用会互相踩指针）。
-        /// 缓存层据此决定源盘并发闸的大小：闸门大小 = min(配置的 ParallelIo, 本值)。
+        /// 当前本地同步句柄固定为 1。
         /// 只有真的支持并发（OVERLAPPED 通道池）的实现才返回大于 1。
         /// </summary>
         int MaxConcurrentIo => 1;
