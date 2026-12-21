@@ -71,6 +71,10 @@
   TCP 连接）→ 关 LUN 后端前的**空闲预检**（`_disk.IsIdle`，最多 2 秒；不空闲即判失败，此时一个字节都没动）→
   停 target → 关闭 LUN 后端（fence）→ 判空闲（2 秒）→ **提交账本（干净 / 脏）** → 释放（等真正空闲之后）→ 关句柄（**盘保持脱机**）。
   自动挂载会话的登出失败时，正常停止按 **0s / 0.5s / 1s** 重试 3 次；**关机路径仍只试一次**（避免拖慢关机）。
+  本地会话的登出失败（`StopFailureKind.InitiatorLogoutFailed`）时，界面层会**自动执行安全停止**（`TargetService.ForceStopSafely`，
+  不再弹三分支框）：记录占用诊断 → `VolumeOccupancy.FlushAndDismountVolumesForStop` 尽力刷新并卸载克隆盘卷（`\\?\GLOBALROOT\Device\HarddiskVolumeN`）
+  → 再试一次登出 → 无论登出成败都走 `StopCore` 完整收尾（超时落脏账本、盘保持脱机）→ 后台再尝试登出/撤门户；
+  只有该自动路径本身失败才回退到手动分支框。
   **2 秒只是"干净 / 脏"的判据，不是等待的终点**：没等到就落一份**脏账本**（索引头写 `~_containerId`，下次启动要求校验），
   然后**内联继续等**，直到真正空闲才执行释放；原"60 秒到点强制释放"已删除（会在命令仍在跑时释放 Slab 与句柄）。
   **永不强放**：释放与关句柄必须完整执行，卡住就无限期等。此期间 `TargetService.IsStopping=true`，
@@ -80,9 +84,10 @@
   完成后**不自动联机**；关机与强制停止同核心。多盘停止时界面按会话隔离异常，单个会话出错不中断其余盘的停止。
 - **脏账本不碰容器**：`CommitLedger(Dirty)` 只写 `index.bin`，不 `FlushFileBuffers`、不 `Dispose` 容器——
   此刻可能仍有命令在写容器，而 `FileStream` 不是线程安全的。半成品条目由下次的逐块校验作废。
-- **停止失败 → 三分支**：每块失败盘各问一次（`检查占用` / `强制停止` / `确认`，最右的"确认"= 什么都不做，
-  关闭与 Esc 同义）。`检查占用` 打开「占用查询」，默认选中该盘（加速中时是它的克隆盘），仍需用户点「开始检查」。
+- **停止失败 → 三分支**（仅自动安全停止失败 / 远程 / 其他失败类型）：每块失败盘各问一次（`检查占用` / `强制停止` / `确认`，
+  最右的"确认"= 什么都不做，关闭与 Esc 同义）。`检查占用` 打开「占用查询」，默认选中该盘（加速中时是它的克隆盘），仍需用户点「开始检查」。
   失败原因按 `EngineResult.FailureKind` 区分：登出失败（附返回码）/ 另有发起程序连接（附条数）/ 在途未结束。
+  本地 `InitiatorLogoutFailed` 不走分支框，直接自动安全停止（见上）。
 - **占用查询**（菜单栏「占用查询」，与加速状态无关）：选盘（只列**联机**盘，加速中的标 `(加速中)`，
   选盘框信息区底部标注 Handle2 署名）→ 进度（可取消，显示"已检查 N 个进程"）→ 结果（只读文本框，可选中复制）。
   实现 = `Engine/HandleScan/`（并入 Handle2，MIT）+ `Engine/VolumeOccupancy.cs`（盘号 → 卷设备路径前缀），
@@ -98,7 +103,11 @@
 - **关机 / 重启 / 注销**：`Form1.OnFormClosing` 会走 `TargetService.TryStopForShutdown()`。它与 `Stop()` 的**唯一区别是不做
   "有连接就拒绝停止"的守卫**——关机时 L2 账本必须落盘，即便发起程序登不出去，也照样中止 iSCSI 服务、掐断会话再落账本。
   该路径**绝不外抛**（抛出会被 `ThreadException` 兜住并弹窗、反卡关机），收尾只落 `debug-security.log`。
-  运行中点「停止加速」则**绝不**这样干。
+  摘会话 / 停 target 之前，还会对克隆盘上的各卷尽力做一次 `FlushFileBuffers`（`VolumeOccupancy.FlushVolumesForShutdown`），
+  降低"摘盘早于 NTFS 刷卷"丢写的风险；失败只记日志，绝不阻塞关机。
+  **卷设备必须用 `\\?\GLOBALROOT` + `\Device\HarddiskVolumeN` 打开**（直接 `\Device\...` 在 Win32 下非法，曾导致刷卷静默失效）。
+  运行中点「停止加速」则走正常路径；若登出失败，自动安全停止也会先做同样的刷卷 + 卸载（`FSCTL_LOCK_VOLUME` / `FSCTL_DISMOUNT_VOLUME`）
+  再强制收尾。
 - **自动挂载**（`Engine/IscsiInitiator.cs`）：`MSiSCSI 服务在跑 → AddIScsiSendTargetPortalW → LoginIScsiTargetW`；
   **只清理本程序的会话/门户，不停止系统 MSiSCSI 服务**。两处硬约束：`IsInformationalSession = false`（为真 PnP 不枚举 LUN）、
   `IsPersistent = false`（为真会写持久登录、与本程序全权管生管死冲突）。
@@ -126,6 +135,12 @@
     并对同一会话去重登出。克隆盘检查**不按身份过滤**新出现的盘（会话级差集即可；按型号过滤会被 iSCSI INQUIRY
     16 字符产品串截断误滤掉真正的克隆盘）；若克隆盘被系统判成冗余路径而脱机/只读，源盘保持脱机时允许对克隆盘清除只读并自动联机一次；
     盘号扫描优先用 `PhysicalDiskControl.GetPhysicalDiskIndexList()` 全量枚举，失败回退 `0..255`。
+    **克隆盘盘符兜底**（2026-12-20 23:35）：克隆盘联机后 Windows 一般会自动把原盘符还原到克隆卷；但挂载数据库记录损坏 / 盘符被别的设备占用时，
+    会出现"卷在线却没有任何盘符 ⇒ 此电脑里看不到加速盘、iSCSI 也正常监听"。`TargetService.RunWithSource` 在克隆盘检查通过后调用
+    `VolumeOccupancy.EnsureCloneVolumeDriveLetter(cloneDisk, preferred)`：先轮询最多 5s 等 Windows 还原；仍无盘符则按偏好
+    （`AppState.CloneDriveLetters[identity]` 记忆的盘符 > 源盘当前盘符）优先、其次 F:→Z: 第一个空闲盘符（`DriveInfo` + `QueryDosDeviceW` 判空闲），
+    用 `SetVolumeMountPointW("X:\\", "\\?\Volume{...}\")` 挂上该盘容量最大的数据卷；实际盘符存入 `TargetService.CloneDriveLetter`，
+    界面 `StartTargetCore` 成功后经 `RememberCloneDriveLetter` 写回 `state.json` 的 `CloneDriveLetters`（下次重启优先用它）。
   - **检查器覆盖所有会话**：简要页顶部有「选择盘」下拉（只有一块盘时隐藏）；详细页依次列出**所有盘**的完整信息，
     整段可复制。读速采样只在定时器节拍（及首次打开）进行，切页签 / 换盘 / 切语言不写采样环；列宽缓存键含 DPI。
     最小化时显示置顶 50×50 悬浮小方块，恢复时自动隐藏。
@@ -259,6 +274,91 @@
 - 高频成功痕迹默认不落盘（前缀表 `LogService.TracePrefixes`），失败 / 异常 / 探针行始终落盘；
   需要完整逐笔账本时把 `config.json` 的 `TraceFileLogging` 设为 `true` 并重启（启动时界面日志会报当前模式）。
 
+### 2.7 开机自动启动（AutoStart）
+
+- **配置**：`DiskConfig.AutoStartEnabled`（默认 false）+ `AutoStartDiskIdentities`（显式盘身份列表，`型号|序列号`，默认空）。
+  **不升 `SchemaVersion`**（版本不符会触发配置出厂重置）；`Clone()` 是浅拷贝，`Form1` 打开设置前深拷贝该列表，
+  `Settings` 里选盘后整体替换为新列表。自动加速的盘必须由用户**显式勾选**（不沿用"上次加速的盘"）。
+- **计划任务**（`AutoStartService`，仅一条 `\FlyDisk\AutoStart`）：登录触发（`LogonTrigger`，当前用户）、
+  `InteractiveToken` + `HighestAvailable`（不弹 UAC）、参数 `--autostart`、`MultipleInstancesPolicy = IgnoreNew`、
+  `ExecutionTimeLimit = PT0S`（不限时）。**没有**旧版的「开机保持脱机（SYSTEM）」任务（会破坏 L2 可信判据，见 `docs/未启用-开机自动化/README.md`）。
+  设置窗口保存时开关变化 ⇒ `AutoStartService.Apply`（失败弹窗并把开关回滚为原值）；每次正常启动 ⇒ `Ensure` 幂等校正
+  （任务缺失 / exe 路径或参数变了 ⇒ 重建；开关关了但任务还在 ⇒ 删除）；`--autostart` 启动时同样 `Ensure`。
+- **`--autostart` 流程**（`Program.Main` 解析、`Form1.AutoStartAccelerationAsync`）：
+  已有实例在跑 ⇒ 直接退出（不抢前台）；配置/状态出厂重置、未确认使用前提示、`AllowRiskBypass` 未确认、
+  发现旧布局 L2 缓存或旧版本账本（`L2Manage.PromptRemove*` 传 `interactive: false`）⇒ **不弹窗、不自动启动，直接退出**（只写诊断日志）。
+  主窗口正常显示；等所选盘**全部**出现（按盘身份轮询 `PhysicalDiskHandle.Enumerate`，2.5 秒一次、上限 180 秒；
+  超时 / 缺盘 ⇒ 中止 + 日志 + 托盘气泡）；等待或启动期间用户点主按钮 / 打开设置 ⇒ 置 `_autoStartWaiting=false` 让位。
+- **无交互预检**：`ValidateL2ConfigForStart` / `ValidateL2SpaceForStart` / `RunL2Preflight` / `PrepareL2BeforeStart` /
+  `ConfirmL2LedgerUnused` / `HandleUnsuitableLedger` / `HandleBlockSizeMismatch` / `ConfirmCapacityChange` 均带
+  `interactive` 参数（默认 true，手动启动路径不变）；自动启动传 false：**任何需要人工拍板的分支（配置不完整、容量超限、
+  L2 不可信、需校验 / 清空、块大小不符、容量缩放、仅 L1 却留有可信账本…）一律中止**并在主界面日志写明原因，
+  **绝不自动清空 / 校验 / 无视风险**。启动复用 `StartAllAsync`（全成或全不成 + 克隆盘类失败整套重试一次）；
+  失败 / 中止只写日志与托盘气泡，不弹模态框（`AbortAutoStart` / `ShowAutoStartBalloon`）。
+- **在线守卫**：`StartAllAsync` 在 `interactive=false` 时，每次启动前重新 `Probe` 目标盘；若**此刻联机**
+  （脱机属性丢失 / 被手动联机 / 新接入盘等）⇒ 立即 `StartFailKind.Cancelled`，记录 `main.log.autostart.online` 并中止，
+  绝不把联机盘从正在使用它的程序脚下强行脱机。配合持久化脱机（正常停止后源盘保持 offline，登录瞬间其卷不挂载），
+  从根上排除"系统写源盘 + FlyDisk 写克隆盘"的双写 / L2 错位。注意：位于加速盘上的 Windows 开机自启程序在登录瞬间
+  因盘符不存在会启动失败（顺序问题，非数据问题），需改为延迟启动 / 等盘就绪脚本或手动启动。
+- **关机**：仍走 `Form1.OnFormClosing(WindowsShutDown)` → `TargetService.TryStopForShutdown()`；在拆会话 / 停 target 之前
+  对 `CloneDiskNumbers` 里的克隆盘卷 `FlushFileBuffers`（`VolumeOccupancy.FlushVolumesForShutdown`，尽力而为、失败只记日志），
+  降低"摘盘早于 NTFS 刷卷"丢写的风险；账本提交与保持脱机的口径不变。
+
+### 2.8 后台服务模式（Windows 服务，2026-12-20）
+
+> 目标：开机不等用户登录就把加速做完（Session 0 的 SCM 服务），界面退化为客户端；登录计划任务仅作未装服务时的回退。
+
+- **服务管理**（`Service/ServiceManager.cs`）：服务名 `FlyDiskSvc`，`LocalSystem`，`SERVICE_AUTO_START`（自动），
+  binPath `"<exe>" --service`。CLI：`FlyDisk.exe --install-service` / `--uninstall-service`（结果写
+  `C:\ProgramData\FlyDisk\service-cli.log`，退出码 0/1；安装 = CreateService/ChangeServiceConfig → 写描述 → StartService →
+  等 RUNNING ≤25s；卸载 = 先 STOP 等 ≤30s → DeleteService → 等移除）。安装成功后 `AutoStartService.Ensure` 会因
+  `ServiceManager.IsInstalled()` 删除登录计划任务 `\FlyDisk\AutoStart`，并改为创建/校正托盘登录任务 `\FlyDisk\Tray`
+  （`LogonTrigger` 当前用户 + `InteractiveToken` + `HighestAvailable`，参数 `--tray`——服务在 Session 0 无法显示托盘，
+  由该任务登录后拉起界面客户端并只留托盘图标）；卸载成功时删除 `\FlyDisk\Tray`，且 `AutoStartEnabled` 仍开 ⇒ `AutoStartService.Apply(true)` 恢复 `\FlyDisk\AutoStart`。
+  `--sync-tasks` 为无界面 CLI：按当前状态 `AutoStartService.Ensure` 同步这两条任务（退出码 0/1）。
+- **服务宿主**（`Service/ServiceRuntime.cs`，入口 `--service`）：`Global\FlyDisk.ServiceHost` 互斥体防重复；
+  `StartServiceCtrlDispatcherW` + `RegisterServiceCtrlHandlerExW`；接受 `STOP` / `SHUTDOWN` / `PRESHUTDOWN(0x0F)` / `INTERROGATE`。
+  `EngineHostRuntime` 在一条 STA 线程上建 `ServiceSyncContext`（`BlockingCollection<Action>`），构造**不显示**的
+  `Form1(autoStart:false, serviceHost:true, serviceClient:false)` 并复用其非交互启停链路；`ServiceHostInit()` →
+  `ServiceMaybeAutoStart()` 按 `AutoStartDiskIdentities` 轮询等盘出现（`ServiceAutoWaitTimeoutMs = 600_000`）→
+  `ServiceAccelerateCoreAsync(picked, requireOffline:true, interactive:false)`（全成或全不成、克隆盘重试一次、无交互预检）。
+  `STOP` ⇒ `ServiceStopForControlAsync(false)`（先停加速再退出）；`SHUTDOWN`/`PRESHUTDOWN` ⇒ `ServiceStopForControlAsync(true)` → 每会话 `TryStopForShutdown()`。
+- **IPC**（`Service/ServiceIpc.cs`）：命名管道 `FlyDiskService.v1`，`NamedPipeServerStreamAcl.Create` + `PipeSecurity`
+  （仅 SYSTEM / Administrators 完全控制）+ `GetNamedPipeClientProcessId` 校验本机客户端；一问一答一行 JSON（camelCase）；
+  命令 `ping` / `status` / `logs`（`after` 序号增量）/ `start`（`identities` + `skipL2Preflight` + `allowOnlineLedger`，
+  `requireOffline:false`）/ `stop` / `cancelwait`（取消开机自动启动的等盘）/ `reloadconfig` /
+  `inspect`（返回每个会话的完整 `CacheStats` 快照 + 稳定 key + 显示标签，供服务模式下的检查器使用）。
+  服务进程内日志环形缓冲 `SvcConst.LogRingCapacity = 2000` 条（`ServiceHostRecordLog`）。
+- **界面客户端**（`Form1.Service.cs`）：`Program.Main` 用 `ServiceIpcClient.IsServiceAvailable()` 判定；`serviceClient` 模式下
+  **不调用** `IscsiInitiator.CleanupStale`（会误清服务的会话），线程池每 550ms 轮询 `status` + `logs` → `BeginInvoke` 渲染
+  服务快照（`RefreshStatusForServiceClient`）；主按钮经 IPC 转发（启动前本地选盘 + `ValidateL2ConfigForStart/Space`，
+  并在界面进程逐盘执行**交互式** `RunL2Preflight`——容量放大/缩小确认、校验、清空、无视风险启动都在界面里拍板，
+  再带 `skipL2Preflight:true` + 每盘 `allowOnlineLedger` 交服务直接起引擎；服务端 `ServiceRequestStart` 收到后先重读
+  `config.json`/`state.json` 再跳过无交互预检，避免“界面确认过、服务端又无交互重判而中止”）；开机自动启动仍保持无交互；
+  设置保存后通知 `reloadconfig`；关闭窗口时服务在跑/忙 ⇒ 缩托盘（`serviceActive`）。
+  **托盘与退出**（2026-12-20 晚）：界面进程（本地/服务客户端）的通知区图标**常驻可见**（`Visible = !_serviceHost`，窗口开着也在，切回窗口/弹自动启动气泡都不再隐藏它；仅无界面服务宿主不显示）；左键/双击还原主窗口，右键菜单「显示主窗口 / 退出 FlyDisk」（`ContextMenuStrip`，文案键 `tray.show` / `tray.exit`，切语言同步刷新）。托盘「退出」：本地加速/远程仍在跑时先确认（`tray.exit.title/body`）并由 `ExitFromTray` 走 `StopTarget` 安全收尾后 `_forceExit` 再关窗，启停中则提示等待（`tray.msg.busy`）；服务客户端空闲时退出只关界面，后台服务与加速照常运行。
+  **标题版本号**：`app.title` 为 `FlyDisk v{0} - 机械硬盘加速器` / `FlyDisk v{0} - HDD Accelerator`，`ApplyDynamicText` 用 `UpdateService.CurrentVersion` 填入并同步到托盘提示。
+  **登录托盘自启（`--tray`）**（2026-12-20 23:35 改）：服务模式重启登录后托盘图标自动出现——`Program.Main` 解析 `--tray`（已有实例时不抢前台直接退出；服务不可用则回退普通窗口启动）；
+  `Form1(startInTray:true)` **不再**用"构造最小化+OnShown 里 Hide+改 ShowInTaskbar"那套（会重建窗口句柄，且登录时窗口状态与 `Application.Run(mainForm)` 生命周期竞态，实测曾整进程静默退出、托盘变幽灵图标）；改为重写 `SetVisibleCore`：首次显示请求直接吞掉（`CreateHandle()` 建句柄与消息循环，不显示窗口也不闪），`RestoreFromTray` 置 `_allowShow=true` 后正常显示。
+  隐藏启动时主窗口不触发 `Load`，故服务客户端轮询在构造期启动（`StartServiceClientOnLoad` 幂等，`_svcPollingStarted` 守卫），窗口首次显示时状态已新鲜。
+  生命周期写入 `debug-security.log`（`托盘自启：…` / `托盘：左键点击 → 还原主窗口` / `界面：OnFormClosing reason=…` / `界面：消息循环结束，进程退出。`），便于重启后排查。
+  **服务模式功能口径**：检查器可用（`Inspector` 数据源抽象为 `InspectorTarget`：本地/远程在界面进程时包实时引擎，
+  服务空闲或加速中经 IPC `inspect` 取快照，每秒现取）；
+  校验 L2 / 重新联机硬盘在服务空闲（未加速/未启停/未等盘）时可用——由已提权的界面进程直接执行（`BlockServiceClientWhenActive` 守卫，
+  服务在忙时提示先停止加速）；**「远程」在服务模式下恢复可用**：服务空闲/未连接时由界面进程承载（与原本地直连流程一致），
+  服务仅在等盘（`Waiting`）时先 `cancelwait` 再放行，服务加速/启停中 `EnsureRemoteAllowed` 提示先停止加速；
+  远程活动期间（`HasUiLocalActivity`：配对/监听/远程启动中/界面会话/启停中）`RefreshStatus` 临时走本地渲染分支，
+  主按钮/检查器按远程会话工作，设置/校验 L2/重新联机/服务安装卸载置灰，远程全部收尾后自动回到服务客户端渲染；
+  **安装/卸载后台服务**在本地加速或远程仍活动时直接拦截提示（`service.msg.stopBeforeInstall/Uninstall`），
+  防止界面进程里的本地引擎在切到服务客户端后继续占着源盘、L2 容器与 3260 端口；安装时取消界面进程的自动启动等待。
+  菜单「安装/卸载后台服务」走 `ServiceManager.Install/Uninstall` 并在客户端 / 本地模式间即时切换；
+  **顶栏菜单宽度**：菜单栏 780px，8 项必须都放得下（`StyleMenuItems` 横向内边距 6；服务项文案必须短：zh「安装/卸载后台服务」、
+  en「Install service / Remove service」，否则 MenuStrip 会直接把超宽项裁掉、界面上"消失"）。
+- **`--autostart` 兼容**：若服务已安装且可用 ⇒ 直接退出（不重复拉起本地引擎）。
+- **本地化**：新增 `menu.service.*` / `service.log.*` / `service.status.*` / `service.msg.*` / `service.err.*` / `tray.*` 等键，zh-CN 与 en-US 同步（各 709 键）。
+- **实测注意**：服务进程停止时若克隆盘卷仍被系统占用，`LogoutIScsiTarget` 会返回 `0xEFFF0040 (ISDSC_DEVICE_BUSY_ON_SESSION)`，
+  程序按设计自动转 `ForceStopSafely`（刷新 + 卸载卷 → 断会话 → 提交账本），日志显示账本干净；该路径耗时可达 ~30s（卷大时）。
+
 ***
 
 ## 三、目录结构
@@ -285,8 +385,14 @@ d:\projects\FlyDisk\
 ├── FlyDisk/                       # ★ 主程序：WinForms 管理员程序 + 引擎层
 │   ├── FlyDisk.slnx / FlyDisk.csproj
 │   ├── app.manifest               # requireAdministrator（脱机 + 独占 PhysicalDrive 必需）
-│   ├── Program.cs                 # 入口 + 未处理异常兜底
+│   ├── Program.cs                 # 入口（--service / --install-service / --uninstall-service / --sync-tasks / --autostart / --tray）+ 未处理异常兜底
+│   ├── AutoStartService.cs        # 开机自动启动的计划任务管理（\FlyDisk\AutoStart；装了服务时 Sync 会删除任务）
 │   ├── Form1.cs / Settings.cs / Inspector.cs / RemoteForm.cs / PickerForm.cs / L2Manage.cs
+│   ├── Form1.Service.cs           # partial Form1：服务宿主逻辑 + 界面客户端（IPC 轮询/转发/服务菜单）
+│   ├── Service/
+│   │   ├── ServiceManager.cs      # FlyDiskSvc 的 SCM 安装/卸载/查询（advapi32 P/Invoke）
+│   │   ├── ServiceRuntime.cs      # --service 入口：SCM 分发、控制处理、STA 引擎宿主
+│   │   └── ServiceIpc.cs          # 命名管道 FlyDiskService.v1 协议与服务端/客户端
 │   ├── L2Verify.cs                # L2 校验/修复（Engine.L2Verifier + L2VerifyForm，单文件）
 │   ├── HelpDocument.cs / 帮助文档.html   # 帮助文档（单文件双语，嵌入 exe + 每次启动覆盖落盘）
 │   ├── UpdateService.cs           # 检查更新（只比 csproj 里的 <Version> 是否不同）

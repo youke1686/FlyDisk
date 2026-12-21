@@ -141,6 +141,21 @@ namespace FlyDisk.Models
         /// </summary>
         public bool AllowRiskBypass { get; set; }
 
+        // ===== 开机与自动化 =====
+
+        /// <summary>
+        /// 是否启用「登录 Windows 后自动启动并加速」（默认 false）。
+        /// 打开后由计划任务 <c>\FlyDisk\AutoStart</c> 在登录时以最高权限拉起 <c>FlyDisk.exe --autostart</c>；
+        /// 自动加速的盘由 <see cref="AutoStartDiskIdentities"/> 显式指定（不沿用"上次加速的盘"）。
+        /// </summary>
+        public bool AutoStartEnabled { get; set; }
+
+        /// <summary>
+        /// 自动启动时要加速的盘身份列表（`型号|序列号`，与 <c>PhysicalDiskHandle.DescribeIdentity</c> 同口径）。
+        /// 为空时自动启动不会加速任何盘（设置窗口不允许在未选盘时保存开启）。
+        /// </summary>
+        public List<string> AutoStartDiskIdentities { get; set; } = new();
+
         // ===== 目标设备（iSCSI target）=====
 
         /// <summary>目标 IQN（发起程序里看到的目标名）</summary>

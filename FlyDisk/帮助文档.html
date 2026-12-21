@@ -551,7 +551,7 @@
 
 <div class="tip">
   <p>加速效果取决于你的访问是否「有热点缓存」。反复打开同一个软件、反复读同一批文件时最明显；全盘顺序读写这类没有重复的场景，加速收益有限。</p>
-  <p>目前不支持开机自启、自动加速，需要的话可以自己用 AI 随便贡献点代码&nbsp;</p>
+  <p>支持开机自动加速：在「设置 → 开机与自动化」里勾选「登录 Windows 后自动启动并加速所选磁盘」并选定要自动加速的盘即可。默认推荐安装为 <strong>Windows 后台服务</strong>（菜单「安装后台服务」）：开机即可不等登录就开始加速，桌面界面只作为客户端连接服务；未安装服务时回退用最高权限的登录计划任务拉起（不弹 UAC）。程序会等所选盘出现（最长约 10 分钟，计划任务方式约 3 分钟）再自动开始加速；若遇到需要人工确认的 L2 状态、启动失败或目标盘此刻联机，会中止本次自动启动并在主界面日志与托盘气泡中提示，绝不擅自清空、绕过校验或强行接管联机盘。&nbsp;</p>
 </div>
 
 <h2 id="cache-zh">两级缓存 L1 / L2</h2>
@@ -598,7 +598,7 @@
 
 <h3>硬盘被占用时，能否加速 / 停止？</h3>
 <p>硬盘在<strong>未加速的普通状态</strong>下被其他软件占用时，仍然<strong>支持直接启动加速</strong>，不需要先关闭占用程序。启动过程只是让硬盘短暂脱机后重新挂载，正常情况下相关软件可以继续使用，设计上不应因此受到影响。</p>
-<p>占用在功能上的<strong>唯一限制</strong>发生在<strong>硬盘已经处于加速状态</strong>时：如果仍有软件打开着盘上的文件或目录，点击「停止加速」会被拒绝，程序会列出占用者。关闭占用程序后重试即可；必要时也可以使用「检查占用」或「强制停止」。</p>
+<p>占用在功能上的<strong>唯一限制</strong>发生在<strong>硬盘已经处于加速状态</strong>时：如果仍有软件打开着盘上的文件或目录，Windows 会拒绝登出 iSCSI 会话，点击「停止加速」时程序会<strong>自动执行安全停止</strong>——先尽力刷新并卸载克隆盘卷缓冲，再断开连接并提交 L2 账本（不再弹窗要求手选）；若自动安全停止本身失败，才会退回「检查占用 / 强制停止 / 确认」分支框。</p>
 
 <h3>盘信息区</h3>
 <p>选中一行后，下方会显示：</p>
@@ -618,6 +618,7 @@
     <li><strong>停止缓存阈值（整机内存使用率）</strong>：默认 <code>90%</code>。若数据量过大无法及时淘汰，超过它时暂停接受新的缓存数据。需保持「淘汰 &lt; 停止」。</li>
     <li><strong>L2 摘要 + 「L2 管理」</strong>：这里只显示"已为几块盘配置 L2、合计上限"，具体的 L2 所在卷与上限在「L2 管理」里按盘维护（见下）。</li>
     <li><strong>预计额外内存</strong>：除了缓存占用的部分外，为了加速所必须的内存占用。调整参数时请避免这个数字占用你的太多内存。由于实际使用时缓存会动态变化等，计算结果仅供参考。</li>
+    <li><strong>开机与自动化</strong>：勾选「登录 Windows 后自动启动并加速所选磁盘」，再用「选择自动加速的盘…」选定要自动加速的盘（可多选；盘按「型号 | 序列号」身份记忆，与盘号无关）。保存时会创建登录触发的计划任务 <code>\FlyDisk\AutoStart</code>（最高权限、不弹 UAC），取消勾选即删除任务；若已安装后台服务 <code>FlyDiskSvc</code>，则由服务接管开机加速并自动删除该计划任务（卸载服务后开关仍开则自动恢复任务）。程序会等待所选盘出现（最长约 3 分钟）再走与手动「启动加速」相同的流程；遇到需要人工确认的 L2 状态（不可信 / 需要校验 / 清空 / 容量变化 / 配置不完整等）<strong>或目标盘此刻处于联机状态</strong>（可能被系统挂载 / 被程序写入）会中止本次自动启动并在主界面日志与托盘气泡提示，不会自动清空或绕过校验，也不会在盘联机时强行接管，需要手动点「启动加速」处理。注意：正常情况下加速后源盘会保持<strong>持久化脱机</strong>，登录瞬间它所含卷不会挂载，因此放在该 iSCSI 盘上的 Windows 开机自启程序会因路径不存在而启动失败（这是启动顺序问题，不是数据错位）；这类程序请改用延迟启动 / 等盘就绪的脚本，或手动启动。关机时程序仍会先停止加速并落盘 L2 账本，并在摘除会话前尽力刷新克隆盘卷缓冲，然后让系统关机。</li>
 </ul>
 
 <h3>高级</h3>
@@ -994,7 +995,7 @@
 
 <div class="tip">
   <p>Speedup depends on whether your workload has "hot spots". Repeatedly opening the same app or reading the same files benefits most; a purely sequential full-disk read/write with no reuse gains little.</p>
-  <p>Start-on-boot and auto-acceleration are not supported yet; if you want them, you are welcome to contribute a bit of code with AI.&nbsp;</p>
+  <p>Auto-acceleration at startup is supported: in "Settings → Startup &amp; Automation", tick "Start FlyDisk and accelerate selected disks automatically after Windows logon" and pick the disk(s) to accelerate. Installing the <strong>Windows background service</strong> (menu "Install background service") is recommended: acceleration starts at boot without waiting for logon, and the desktop UI acts as a client of the service; without the service it falls back to a highest-privilege logon scheduled task (no UAC prompt). After logon the program waits for the selected disks to appear (up to about 3 minutes) and then starts acceleration; if an L2 state needs manual confirmation or startup fails, or the target disk is online at that moment, auto-start is aborted and reported in the main log and a tray balloon — it never clears a cache, bypasses verification, or takes an online disk over by force on its own.&nbsp;</p>
 </div>
 
 <h2 id="cache-en">Two Cache Levels: L1 / L2</h2>
@@ -1041,7 +1042,7 @@
 
 <h3>What if the disk is in use — can I accelerate / stop?</h3>
 <p>When a disk is <strong>not being accelerated</strong> and another program is using it, you can still <strong>start acceleration directly</strong> without closing that program first. Startup only takes the disk briefly offline and mounts it again; normally the program can keep using it and should not be affected by design.</p>
-<p>The <strong>only usage-related limitation</strong> applies while the disk <strong>is accelerated</strong>: if a program still holds files or folders on it, clicking "Stop Acceleration" will be refused and the holders will be listed. Close those programs and retry; if needed, use "Check Usage" or "Force Stop".</p>
+<p>The <strong>only usage-related limitation</strong> applies while the disk <strong>is accelerated</strong>: if a program still holds files or folders on it, Windows refuses the iSCSI logout. Clicking "Stop Acceleration" then performs a <strong>safe stop automatically</strong> — flushing and dismounting the clone disk volumes as far as possible, then disconnecting and committing the L2 ledger, without a dialog; only if that safe stop itself fails does the "Check Usage / Force Stop / Confirm" dialog appear.</p>
 
 <h3>Disk info area</h3>
 <p>After selecting a row, the area below shows:</p>
@@ -1061,6 +1062,7 @@
     <li><strong>Stop caching threshold (overall system memory usage)</strong>: default <code>90%</code>. If too much data cannot be evicted in time and usage exceeds it, new cache data stops being accepted. Keep "eviction &lt; stop".</li>
     <li><strong>L2 summary + "L2 Management"</strong>: only shows how many disks have L2 configured and their total limit; per-disk volumes and limits are maintained in "L2 Management" (see below).</li>
     <li><strong>Estimated extra memory</strong>: memory required for acceleration in addition to the cache itself. Avoid letting this number take too much of your RAM; actual cache usage changes dynamically, so the result is only an estimate.</li>
+    <li><strong>Startup &amp; Automation</strong>: tick "Start FlyDisk and accelerate selected disks automatically after Windows logon", then use "Choose disks for auto-start..." to pick the disk(s) to accelerate (multi-select; disks are remembered by model | serial identity, not by disk number). Saving creates the logon-triggered scheduled task <code>\FlyDisk\AutoStart</code> (highest privileges, no UAC prompt); unticking removes it. If the background service <code>FlyDiskSvc</code> is installed, the service takes over boot acceleration and the scheduled task is removed automatically (uninstalling the service restores the task if the switch is still on). The program waits for the selected disks to appear (up to about 3 minutes) and then runs the same flow as a manual "Start Acceleration"; if an L2 state needs manual confirmation (untrusted / verify / clear / capacity change / incomplete configuration), or the target disk is online at that moment (mounted / possibly being written by the system or other programs), auto-start is aborted with a main-log line and a tray balloon instead of clearing, bypassing, or taking an online disk over by force — click "Start Acceleration" manually to handle it. Note: after acceleration the source disk normally stays persistently offline, so its volumes are not mounted at logon; Windows startup programs located on that iSCSI disk will fail to launch because the drive is not available yet (a startup-order issue, not data inconsistency). Use delayed launch / a script that waits for the drive, or start them manually. On shutdown the program still stops acceleration and commits the L2 ledger first, tries to flush the clone volume buffers before detaching the session, and then lets Windows shut down.</li>
 </ul>
 
 <h3>Advanced</h3>

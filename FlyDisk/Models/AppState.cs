@@ -59,6 +59,14 @@ namespace FlyDisk.Models
         /// <summary>上次「启动加速」里选中的**全部**盘身份串（只用于预选）</summary>
         public List<string> LastAcceleratedDiskIdentities { get; set; } = new();
 
+        /// <summary>
+        /// 加速后联机的克隆卷上次用到的盘符（如 <c>"F:"</c>），按源盘身份串索引。
+        /// Windows 一般会自动把原盘符还原到克隆卷上；但挂载数据库记录损坏 / 盘符被别的设备占用时
+        /// 它不会分配（实测重启后克隆卷在线却没盘符 ⇒ 「此电脑」里看不到加速盘）。
+        /// 加速完成后若无盘符，就优先按这里记下的盘符补分；Windows 正常还原时也会刷新它。
+        /// </summary>
+        public Dictionary<string, string> CloneDriveLetters { get; set; } = new();
+
         // ===== 旧版单盘 L2 配置（不再受支持，仅远程形态兜底）=====
 
         /// <summary>【旧版】是否启用 SSD 二级缓存（仅远程形态兜底）</summary>

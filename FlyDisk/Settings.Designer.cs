@@ -85,6 +85,10 @@ namespace FlyDisk
             numRemotePort = new NumericUpDown();
             lblRemoteAddress = new Label();
             txtRemoteAddress = new TextBox();
+            groupBoxAutoStart = new GroupBox();
+            chkAutoStart = new CheckBox();
+            btnAutoStartDisks = new Button();
+            lblAutoStartSummary = new Label();
             ((System.ComponentModel.ISupportInitialize)trackEviction).BeginInit();
             ((System.ComponentModel.ISupportInitialize)trackStop).BeginInit();
             ((System.ComponentModel.ISupportInitialize)numListenPort).BeginInit();
@@ -100,6 +104,7 @@ namespace FlyDisk
             groupBoxAdvancedL1.SuspendLayout();
             groupBoxAdvancedL2.SuspendLayout();
             groupBoxRemote.SuspendLayout();
+            groupBoxAutoStart.SuspendLayout();
             SuspendLayout();
             // 
             // 基础（左栏）
@@ -457,6 +462,47 @@ namespace FlyDisk
             txtRemoteAddress.Size = new Size(240, 23);
             txtRemoteAddress.TabIndex = 3;
             // 
+            // groupBoxAutoStart（左栏底部：开机与自动化）
+            // 
+            groupBoxAutoStart.Controls.Add(chkAutoStart);
+            groupBoxAutoStart.Controls.Add(btnAutoStartDisks);
+            groupBoxAutoStart.Controls.Add(lblAutoStartSummary);
+            groupBoxAutoStart.Location = new Point(20, 420);
+            groupBoxAutoStart.Name = "groupBoxAutoStart";
+            groupBoxAutoStart.Size = new Size(400, 185);
+            groupBoxAutoStart.TabIndex = 9;
+            groupBoxAutoStart.TabStop = false;
+            groupBoxAutoStart.Text = "开机与自动化";
+            // 
+            // chkAutoStart
+            // 
+            chkAutoStart.AutoSize = true;
+            chkAutoStart.Location = new Point(15, 28);
+            chkAutoStart.Name = "chkAutoStart";
+            chkAutoStart.Size = new Size(300, 21);
+            chkAutoStart.TabIndex = 0;
+            chkAutoStart.Text = "登录 Windows 后自动启动并加速所选磁盘";
+            chkAutoStart.UseVisualStyleBackColor = true;
+            // 
+            // btnAutoStartDisks
+            // 
+            btnAutoStartDisks.Location = new Point(15, 58);
+            btnAutoStartDisks.Name = "btnAutoStartDisks";
+            btnAutoStartDisks.Size = new Size(170, 28);
+            btnAutoStartDisks.TabIndex = 1;
+            btnAutoStartDisks.Text = "选择自动加速的盘…";
+            btnAutoStartDisks.UseVisualStyleBackColor = true;
+            btnAutoStartDisks.Click += btnAutoStartDisks_Click;
+            // 
+            // lblAutoStartSummary
+            // 
+            lblAutoStartSummary.AutoEllipsis = true;
+            lblAutoStartSummary.Location = new Point(15, 94);
+            lblAutoStartSummary.Name = "lblAutoStartSummary";
+            lblAutoStartSummary.Size = new Size(370, 78);
+            lblAutoStartSummary.TabIndex = 2;
+            lblAutoStartSummary.Text = "未选择自动加速的盘";
+            // 
             // 底部按钮
             // 
             btnDocs.Location = new Point(20, 615);
@@ -489,6 +535,7 @@ namespace FlyDisk
             Controls.Add(groupBoxAdvancedL1);
             Controls.Add(groupBoxAdvancedL2);
             Controls.Add(groupBoxRemote);
+            Controls.Add(groupBoxAutoStart);
             Controls.Add(btnDocs);
             Controls.Add(btnSave);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -519,6 +566,8 @@ namespace FlyDisk
             groupBoxAdvancedL2.PerformLayout();
             groupBoxRemote.ResumeLayout(false);
             groupBoxRemote.PerformLayout();
+            groupBoxAutoStart.ResumeLayout(false);
+            groupBoxAutoStart.PerformLayout();
             ResumeLayout(false);
         }
 
@@ -564,5 +613,9 @@ namespace FlyDisk
         private NumericUpDown numRemotePort;
         private Label lblRemoteAddress;
         private TextBox txtRemoteAddress;
+        private GroupBox groupBoxAutoStart;
+        private CheckBox chkAutoStart;
+        private Button btnAutoStartDisks;
+        private Label lblAutoStartSummary;
     }
 }

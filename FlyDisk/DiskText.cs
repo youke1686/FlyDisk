@@ -45,6 +45,20 @@ namespace FlyDisk
         public static string Model(string? model) =>
             string.IsNullOrWhiteSpace(model) ? Locale.T("disk.unknownModel") : model;
 
+        /// <summary>
+        /// 把盘身份串（`型号|序列号`）翻成可读文字（如「型号 · 序列号 xxx」）——
+        /// 用于盘不在本机、只能靠配置里的身份串显示摘要的场合（开机自启的盘列表）；解析不了就原样返回。
+        /// </summary>
+        public static string Identity(string identity)
+        {
+            string[] parts = (identity ?? string.Empty).Split('|');
+            if (parts.Length >= 2 && parts[0].Trim().Length > 0)
+            {
+                return Locale.T("disk.modelSerial", parts[0].Trim(), parts[1].Trim());
+            }
+            return identity ?? string.Empty;
+        }
+
         /// <summary>硬盘容量：≥1 TiB 用 TiB、≥1 GiB 用 GiB，否则 MiB（保留 1 位小数）。</summary>
         public static string Capacity(long bytes)
         {

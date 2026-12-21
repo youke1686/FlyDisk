@@ -87,6 +87,13 @@ namespace FlyDisk
 
         private bool HasTargetWork => _targetOperationPending || IsAnyTargetStopping;
 
+        /// <summary>
+        /// 界面进程里是否有本地/远程引擎活动（配对、监听、远程启动中、本进程会话、启停中）。
+        /// 服务客户端模式下：有它时界面临时按本地/远程形态渲染与响应主按钮，全部收尾后自动回到服务客户端渲染。
+        /// </summary>
+        private bool HasUiLocalActivity =>
+            !_serviceHost && (_peer != null || _remoteListener != null || _remoteStartPending || _sessions.Count > 0 || HasTargetWork);
+
         private Inspector? _inspector;
         private readonly Timer _statusTimer;
         private readonly ToolStripMenuItem _verifyL2MenuItem;
@@ -97,12 +104,22 @@ namespace FlyDisk
         private readonly ToolStripMenuItem _zhLanguageMenuItem;
         private readonly ToolStripMenuItem _enLanguageMenuItem;
 
-        // ===== 托盘（加速期间关闭主窗口只是"缩到托盘"，程序与加速照常跑）=====
+        // ===== 托盘（界面进程常驻通知区；加速期间关闭主窗口只是"缩到托盘"，程序与加速照常跑）=====
         /// <summary>
-        /// 通知区图标（见 <see cref="OnFormClosing"/>）：**只在主窗口缩到托盘时可见**，左键单击把主窗口叫回来。
-        /// 它**不是**退出入口——真正的退出是"先停止加速、再关窗口"。
+        /// 通知区图标：界面进程（本地 / 服务客户端）**始终可见**，窗口开着时也在；
+        /// 左键单击把主窗口叫回来，右键弹出「显示主窗口 / 退出 FlyDisk」菜单（见 <see cref="ExitFromTray"/>）。
+        /// 无界面服务宿主不显示托盘。
         /// </summary>
         private readonly NotifyIcon _tray;
+        private readonly ContextMenuStrip _trayMenu;
+        private readonly ToolStripMenuItem _trayShowItem;
+        private readonly ToolStripMenuItem _trayExitItem;
+
+        /// <summary>托盘「退出 FlyDisk」或退出流程要求绕过"加速中关闭窗口 = 缩到托盘"的拦截</summary>
+        private bool _forceExit;
+
+        /// <summary>托盘退出先走安全停止：StopTarget 收尾完成后自动继续退出</summary>
+        private bool _exitAfterStop;
 
         /// <summary>本窗体的控件文本登记表（见 <see cref="ILocalizable"/>；主窗体的文本几乎都是动态的，这里主要先留骨架）</summary>
         public Dictionary<string, List<Control>> TextBindings { get; } = new();
@@ -125,8 +142,27 @@ namespace FlyDisk
         private bool _remoteStartPending;                    // 已发出选盘请求、正在等对端确认
         private string _remoteDiskIdentity = string.Empty;   // 上次用的那块对端盘（选盘对话框里默认选它）
 
-        public Form1()
+        /// <summary>是否由计划任务以 <c>--autostart</c> 拉起（登录后自动等盘并加速，全程不弹模态框）</summary>
+        private readonly bool _autoStartRequested;
+
+        /// <summary>是否由 <c>--tray</c> 拉起（服务模式下登录自启：只显示托盘图标，不弹主窗口）</summary>
+        private readonly bool _startInTray;
+
+        /// <summary>--tray 启动后是否已允许显示主窗口：首次显示请求被 <see cref="SetVisibleCore"/> 吞掉，点托盘还原时置 true</summary>
+        private bool _allowShow;
+
+        /// <summary>--tray 启动时是否已记录过"保持隐藏"日志（只记一次）</summary>
+        private bool _trayStartLogged;
+
+        /// <summary>自动启动正在轮询等盘：用户任何手动操作（点主按钮 / 打开设置）会把它置 false，立刻让位</summary>
+        private bool _autoStartWaiting;
+
+        public Form1(bool autoStart = false, bool serviceHost = false, bool serviceClient = false, bool startInTray = false)
         {
+            _autoStartRequested = autoStart;
+            _serviceHost = serviceHost;
+            _serviceClient = serviceClient;
+            _startInTray = startInTray;
             InitializeComponent();
             ApplyTitleFont();
 
@@ -142,6 +178,8 @@ namespace FlyDisk
             _config = ConfigService.Load();
             _state = StateService.Load();
             StateService.ApplySnapshots(_config, _state);
+            // 手改 config.json 可能把列表写成 null：统一兜成空表，后续代码不必处处判空
+            _config.AutoStartDiskIdentities ??= new List<string>();
 
             设置ToolStripMenuItem.Click += 设置ToolStripMenuItem_Click;
             检查器ToolStripMenuItem.Click += 检查器ToolStripMenuItem_Click;
@@ -181,30 +219,48 @@ namespace FlyDisk
             _languageMenuItem.DropDownItems.Add(_enLanguageMenuItem);
             menuStrip1.Items.Add(_languageMenuItem);
 
+            InitServiceMenu();   // 「安装/卸载后台服务」入口（见 Form1.Service.cs）
             StyleMenuItems();   // 顶栏菜单统一加大内边距（语言项此时也已加入）
 
-            // 托盘：加速期间关闭主窗口**不退出**，只是把窗口缩到通知区（见 OnFormClosing）；
-            // 真正退出的路径只有一条——**先点「停止加速」再关窗口**（那时 IsRunning 为假，走正常关闭），
-            // 所以这里不需要"退出"菜单项，只要能把窗口叫回来。
-            // **只在主窗口藏起来时才有这个图标**：窗口还在屏幕上时不占通知区，叫回窗口后立刻撤掉。
-            // **只会有主窗口进出托盘**——检查器是独立顶层窗口、悬浮方块归检查器自己管，都不跟着走。
+            // 托盘：界面进程常驻通知区（窗口开着也在，不会消失）；加速期间关闭主窗口只是缩到托盘。
+            // 左键单击还原窗口；右键菜单提供「显示主窗口」与「退出 FlyDisk」。
+            // 无界面服务宿主不显示托盘图标。
+            _trayMenu = new ContextMenuStrip();
+            _trayShowItem = new ToolStripMenuItem(Locale.T("tray.show"));
+            _trayShowItem.Click += (s, e) => RestoreFromTray();
+            _trayExitItem = new ToolStripMenuItem(Locale.T("tray.exit"));
+            _trayExitItem.Click += (s, e) => ExitFromTray();
+            _trayMenu.Items.Add(_trayShowItem);
+            _trayMenu.Items.Add(new ToolStripSeparator());
+            _trayMenu.Items.Add(_trayExitItem);
+
             _tray = new NotifyIcon
             {
                 Icon = AppIcon.Current,   // 应用图标，随系统深浅主题（启动时定，见 Theming\AppIcon.cs）
                 Text = Locale.T("app.title", UpdateService.CurrentVersion),   // 与窗口标题同源（含版本号）
-                Visible = false,   // 开关交给 OnFormClosing / RestoreFromTray：窗口在哪，图标就在哪
+                ContextMenuStrip = _trayMenu,
+                Visible = !_serviceHost,   // 界面进程常驻显示；服务宿主（无界面）不显示
             };
-            // 左键单击即把主窗口叫回来（右键无动作，也就不需要 ContextMenuStrip）
             _tray.MouseClick += (s, e) =>
             {
-                if (e.Button == MouseButtons.Left) RestoreFromTray();
+                if (e.Button == MouseButtons.Left)
+                {
+                    LogService.DebugFile("托盘：左键点击 → 还原主窗口。");
+                    RestoreFromTray();
+                }
             };
+            _tray.DoubleClick += (s, e) => RestoreFromTray();
 
             ApplyDynamicText();   // 菜单文案 / 勾选状态按当前语言就位（状态栏首次刷新由 Load 负责）
 
             _statusTimer = new Timer { Interval = 1000 };
             _statusTimer.Tick += (s, e) => RefreshStatus();
-            _statusTimer.Start();
+            // 服务宿主（--service）是无界面无消息循环的引擎线程，WinForms 定时器毫无意义（也不用建句柄）
+            if (!_serviceHost) _statusTimer.Start();
+
+            // --tray 隐藏启动时主窗口不会触发 Load（首次显示请求被 SetVisibleCore 吞掉），
+            // 所以服务客户端轮询在构造期就启动，窗口首次还原时状态已是新鲜的，不会闪一下"未连接"。
+            if (_serviceClient && _startInTray) StartServiceClientOnLoad();
 
             // 右下角那一行的位置是"算出来"的（见 PlaceBadgeRow）：最小化/恢复那一瞬 ClientSize 可能
             // 给出怪值（与副标题那次踩的坑同源），这里在尺寸变化后重摆一次兜住——还没显示时不动。
@@ -242,12 +298,15 @@ namespace FlyDisk
             _languageMenuItem.Text = Locale.T("menu.language");
             _zhLanguageMenuItem.Text = Locale.T("menu.language.zh");
             _enLanguageMenuItem.Text = Locale.T("menu.language.en");
+            UpdateServiceMenuItemText();
 
             _zhLanguageMenuItem.Checked = Locale.Current == "zh-CN";
             _enLanguageMenuItem.Checked = Locale.Current == "en-US";
 
-            Text = Locale.T("app.title");
+            Text = Locale.T("app.title", UpdateService.CurrentVersion);
             _tray.Text = Text;   // 通知区的悬停提示与窗口标题同源（切语言时一起刷）
+            _trayShowItem.Text = Locale.T("tray.show");
+            _trayExitItem.Text = Locale.T("tray.exit");
             btnStartStop.Text = Locale.T("main.button.start");
             SetSubtitle(Locale.T("main.subtitle.local"));
 
@@ -282,7 +341,7 @@ namespace FlyDisk
         {
             foreach (ToolStripItem item in menuStrip1.Items)
             {
-                item.Padding = new Padding(8, 4, 8, 4);
+                item.Padding = new Padding(6, 4, 6, 4);
                 if (item is ToolStripMenuItem menuItem)
                 {
                     foreach (ToolStripItem child in menuItem.DropDownItems)
@@ -297,6 +356,8 @@ namespace FlyDisk
 
         private void 设置ToolStripMenuItem_Click(object? sender, EventArgs e)
         {
+            // 用户主动操作：取消正在等待的自动启动（避免与手动配置/启动互相打架）
+            _autoStartWaiting = false;
             // 加速运行中时菜单项已被置灰（见 RefreshStatus），这里不再重复判断。
 
             // 在**副本**上编辑：设置窗口里点「取消」不能改到正在使用的配置对象。
@@ -304,6 +365,9 @@ namespace FlyDisk
             // 否则 L2 管理里的修改会漏回全局配置，或者块大小在拷贝时被静默清成 0。
             DiskConfig working = _config.Clone();
             working.L2Disks = _config.L2Disks.Select(e => e.Clone()).ToList();
+            // 开机自启的盘列表也是引用类型：同样深拷贝，设置窗口里点「取消」不能改到正在使用的配置对象
+            working.AutoStartDiskIdentities = _config.AutoStartDiskIdentities.ToList();
+            bool autoStartBefore = _config.AutoStartEnabled;
 
             // 「L2 管理」有自己的「确定」：它一确认就立即落到磁盘与全局配置，
             // 不随设置窗口的「取消」一起丢弃（否则用户改了块大小、关掉设置就静默失效）。
@@ -328,6 +392,20 @@ namespace FlyDisk
                 StateService.CaptureSnapshots(_config, _state);
                 StateService.Save(_state, out _);
                 Log(Locale.T("main.log.configSaved", ServiceConstants.ConfigFilePath));
+
+                if (_serviceClient) NotifyServiceReloadConfig();   // 后台服务模式：让服务重读 config.json
+
+                // 「开机与自动化」开关变化 ⇒ 联动计划任务（开 = 创建，关 = 删除）。
+                // 失败如实弹窗并**回滚开关**：不能出现"界面显示开着、任务却没建"的假象。
+                if (autoStartBefore != _config.AutoStartEnabled &&
+                    !AutoStartService.Apply(_config.AutoStartEnabled, out string taskError))
+                {
+                    _config.AutoStartEnabled = autoStartBefore;
+                    ConfigService.Save(_config, out _);
+                    Log(Locale.T("main.log.autoStartTaskFailed", taskError));
+                    Dialogs.Fail(this, Locale.T("dialog.fail.autoStartTask"),
+                        Locale.T("main.msg.autoStartTaskFailed", taskError));
+                }
             }
             else
             {
@@ -341,8 +419,8 @@ namespace FlyDisk
         {
             if (_inspector == null || _inspector.IsDisposed)
             {
-                // 传"取当前会话引擎列表"的闭包：检查器打开期间会话可能增减，它每秒现取一次
-                _inspector = new Inspector(() => _sessions.ConvertAll(s => s.Engine));
+                // 传"取当前数据源"的闭包：本地模式看本进程引擎，服务模式经 IPC 取服务端快照（见 Form1.Service.cs）
+                _inspector = new Inspector(() => GetInspectorTargets());
             }
             _inspector.Show();
             _inspector.BringToFront();
@@ -354,6 +432,8 @@ namespace FlyDisk
         /// </summary>
         private void 校验L2ToolStripMenuItem_Click(object? sender, EventArgs e)
         {
+            // 服务模式且服务空闲时允许：由界面进程直接操作 L2 容器与源盘（服务在加速/启停中则提示先停止）
+            if (BlockServiceClientWhenActive("service.msg.stopBeforeLocal")) return;
             if (IsAnyTargetRunning || HasTargetWork)
             {
                 Dialogs.Notice(this, Locale.T("dialog.notice.accelerating"), Locale.T("main.msg.verifyRunningCannot"));
@@ -437,6 +517,8 @@ namespace FlyDisk
         /// </summary>
         private void 重新联机源盘ToolStripMenuItem_Click(object? sender, EventArgs e)
         {
+            // 服务模式且服务空闲时允许：界面进程直接调 TryReonlineDisk（服务在加速/启停中则提示先停止）
+            if (BlockServiceClientWhenActive("service.msg.stopBeforeLocal")) return;
             if (IsAnyTargetRunning || HasTargetWork)
             {
                 Dialogs.Notice(this, Locale.T("dialog.notice.accelerating"), Locale.T("main.msg.reonlineRunningCannot"));
@@ -560,6 +642,7 @@ namespace FlyDisk
         /// </summary>
         private void 远程ToolStripMenuItem_Click(object? sender, EventArgs e)
         {
+            if (!EnsureRemoteAllowed()) return;
             if (HasTargetWork) return;
             if (!ConfirmExperimentalRemote()) return;
 
@@ -1091,6 +1174,27 @@ namespace FlyDisk
 
         private void Form1_Load(object sender, EventArgs e)
         {
+            // 后台服务模式的界面：先连上服务（轮询状态/日志），本进程不再直接碰磁盘引擎
+            if (_serviceClient) StartServiceClientOnLoad();
+
+            // 登录后自动启动（计划任务带 --autostart 拉起）：**抢在一切可延后的初始化之前**先把等盘/加速链路发出去。
+            // 登录瞬间启动项扎堆（盘上的自启程序也在等 F: 出现），这里每省一点，F: 就早一点就绪：
+            // 日志提示 / 状态刷新 / 检查更新 / GitHub 徽标 / 计划任务自校正都不挡在加速前面——
+            // 状态与按钮文案由 1 秒定时器补刷，任务自校正改到后台线程（失败仍只落诊断日志）。
+            if (_autoStartRequested)
+            {
+                _ = RunAutoStartSafelyAsync();
+                bool autoStartEnabled = _config.AutoStartEnabled;
+                _ = Task.Run(() =>
+                {
+                    if (!AutoStartService.Ensure(autoStartEnabled, out string autoStartTaskError))
+                    {
+                        LogService.DebugFile($"开机自启计划任务校正失败：{autoStartTaskError}");
+                    }
+                });
+                return;
+            }
+
             // 启动提示：**一次 AppendText 写入、三行文字**（文本里带 \n），只产生一次 UI 刷新。
             // 内容是 Beta 免责 + 脱机说明 + 帮助指路，替代原先散成三条的启动日志。
             Log(Locale.T("main.log.startupNotice"));
@@ -1111,6 +1215,30 @@ namespace FlyDisk
 
             // 右下角的 GitHub 徽标：同样后台下载，失败就保持隐藏（见 LoadGitHubBadge）。
             LoadGitHubBadge();
+
+            // 开机自启计划任务校正（幂等）：开关开着但任务丢了 / exe 路径变了 ⇒ 重建；开关关了但任务还在 ⇒ 删除。
+            // 失败只落诊断日志，不打扰正常启动（设置窗口保存时会如实报错）。
+            if (!AutoStartService.Ensure(_config.AutoStartEnabled, out string autoStartTaskError))
+            {
+                LogService.DebugFile($"开机自启计划任务校正失败：{autoStartTaskError}");
+            }
+        }
+
+        /// <summary>
+        /// 自动启动的总兜底：未观察的 Task 异常绝不抛到 UI 线程（那会弹崩溃框、卡住登录桌面）；
+        /// 只落诊断日志 + 主界面日志，按"已中止"处理。
+        /// </summary>
+        private async Task RunAutoStartSafelyAsync()
+        {
+            try
+            {
+                await AutoStartAccelerationAsync();
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"自动启动异常：{ex}");
+                try { Log(Locale.T("main.log.autostart.aborted")); } catch { /* 窗口可能已在关闭 */ }
+            }
         }
 
         /// <summary>
@@ -1301,7 +1429,12 @@ namespace FlyDisk
         /// </summary>
         private void btnStartStop_Click(object? sender, EventArgs e)
         {
+            // 服务模式且界面进程没有本地/远程活动：启停经 IPC 交给后台服务。
+            // 远程在界面进程里运行时（配对/监听/远程会话），主按钮走下面的远程分支（启动/停止/关闭远程服务）。
+            if (_serviceClient && !HasUiLocalActivity) { ServiceClientStartStopClicked(); return; }
             if (HasTargetWork) return;
+            // 用户主动操作：取消正在等待的自动启动（让位给手动启动/停止）
+            _autoStartWaiting = false;
             // ① 已配对：**两端对等**——本端能点「启动加速」去用对方的盘
             if (_peer != null)
             {
@@ -1447,6 +1580,220 @@ namespace FlyDisk
             }
         }
 
+        // ===== 开机自动启动（计划任务 \FlyDisk\AutoStart 登录触发，带 --autostart）=====
+
+        /// <summary>自动启动等待目标盘出现的最长时间（毫秒）</summary>
+        private const int AutoStartWaitTimeoutMs = 180_000;
+
+        /// <summary>
+        /// 自动启动等待目标盘出现时的轮询间隔（毫秒）。登录瞬间网络 / iSCSI 连接往往刚就绪，
+        /// 轮询太快费 CPU、2.5 秒又可能让 F: 晚出现一截，取 500 ms 平衡（超时总窗口不变）。
+        /// </summary>
+        private const int AutoStartPollIntervalMs = 500;
+
+        /// <summary>
+        /// 【开机自动启动】登录后自动等目标盘出现，再走既有的启动链路自动加速。
+        ///
+        /// 全程**不弹任何模态框**（登录桌面可能还没人看着）：等待超时、L2 预检需要人工拍板、启动失败等
+        /// 一律**中止本次自动启动**，只在主界面日志写明原因并弹托盘气泡；绝不自动"清空 / 校验 / 无视风险"。
+        /// 目标盘只按配置里的盘身份（型号|序列号）匹配，不依赖盘号（重启后盘号可能变）；
+        /// 必须等 Windows iSCSI 发起程序把目标盘连上并枚举出来之后才开始，所以是"轮询等盘"而不是"开机前预启动"。
+        /// </summary>
+        private async Task AutoStartAccelerationAsync()
+        {
+            if (!_config.AutoStartEnabled) return;
+
+            List<string> wanted = (_config.AutoStartDiskIdentities ?? new List<string>())
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (wanted.Count == 0)
+            {
+                Log(Locale.T("main.log.autostart.noneSelected"));
+                return;
+            }
+
+            if (IsAnyTargetRunning || HasTargetWork) return;   // 已经有加速 / 操作在跑：不重复拉起
+
+            Log(Locale.T("main.log.autostart.waiting", wanted.Count, AutoStartWaitTimeoutMs / 1000));
+
+            _autoStartWaiting = true;
+            try
+            {
+                List<PhysicalDiskInfo>? found = null;
+                List<string> missing = new(wanted);
+                var watch = Stopwatch.StartNew();
+                while (true)
+                {
+                    // 期间用户手动启动 / 正在操作（打开了选盘框、设置窗口等）⇒ 让位，不再自动启动
+                    if (!_autoStartWaiting || IsAnyTargetRunning || HasTargetWork) return;
+
+                    try
+                    {
+                        List<PhysicalDiskInfo> all = await Task.Run(() => PhysicalDiskHandle.Enumerate());
+                        var byIdentity = new Dictionary<string, PhysicalDiskInfo>(StringComparer.Ordinal);
+                        foreach (PhysicalDiskInfo info in all)
+                        {
+                            string id = PhysicalDiskHandle.DescribeIdentity(info);
+                            if (!string.IsNullOrEmpty(id)) byIdentity[id] = info;
+                        }
+
+                        missing = wanted.Where(id => !byIdentity.ContainsKey(id)).ToList();
+                        if (missing.Count == 0)
+                        {
+                            found = wanted.ConvertAll(id => byIdentity[id]);
+                            break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogService.DebugFile($"自动启动：枚举磁盘失败（继续等待）：{ex.Message}");
+                        missing = new List<string>(wanted);
+                    }
+
+                    if (watch.ElapsedMilliseconds >= AutoStartWaitTimeoutMs)
+                    {
+                        Log(Locale.T("main.log.autostart.timeout",
+                            AutoStartWaitTimeoutMs / 1000,
+                            string.Join(Locale.T("disk.attrSeparator"), missing.ConvertAll(FormatIdentityForDisplay))));
+                        AbortAutoStart();
+                        return;
+                    }
+
+                    await Task.Delay(AutoStartPollIntervalMs);
+                }
+
+                if (found == null || !_autoStartWaiting || IsAnyTargetRunning || HasTargetWork) return;
+                _autoStartWaiting = false;
+                await AutoStartAccelerateAsync(found);
+            }
+            finally
+            {
+                _autoStartWaiting = false;
+            }
+        }
+
+        /// <summary>
+        /// 【开机自动启动】对已经出现的这批盘执行自动加速：无交互预检 → 复用 <see cref="StartAllAsync"/>
+        /// （全成或全不成 + 克隆盘类失败整套重试一次）。失败 / 中止只写日志 + 托盘气泡，不弹模态框。
+        /// </summary>
+        private async Task AutoStartAccelerateAsync(List<PhysicalDiskInfo> picked)
+        {
+            // 无交互预检：与手动启动同一套判据，但任何需要人工拍板的分支都中止（见各方法 interactive 参数）
+            if (!ValidateL2ConfigForStart(picked, interactive: false) ||
+                !ValidateL2SpaceForStart(picked, interactive: false))
+            {
+                AbortAutoStart();
+                return;
+            }
+
+            // 多盘时端口 = 配置端口 + 序号：确保最后一块盘的端口也不超过 65535
+            if ((long)_config.ListenPort + picked.Count - 1 > 65535)
+            {
+                Log(Locale.T("main.log.autostart.portOverflow", picked.Count, _config.ListenPort,
+                    65536 - picked.Count));
+                AbortAutoStart();
+                return;
+            }
+
+            // 记住这次的选择（与手动启动一致：只用于下次选盘框默认勾中）
+            _state.LastAcceleratedDiskIdentities = new List<string>();
+            foreach (PhysicalDiskInfo disk in picked)
+            {
+                _state.LastAcceleratedDiskIdentities.Add(PhysicalDiskHandle.DescribeIdentity(disk));
+            }
+            _state.PhysicalDiskIdentity = _state.LastAcceleratedDiskIdentities[0];
+            StateService.Save(_state, out _);
+
+            _targetOperationPending = true;
+            _targetOperationStarting = true;
+            RefreshStatus();
+
+            try
+            {
+                var started = new List<Session>();
+                var failures = new List<string>();
+                StartFailKind kind = await StartAllAsync(picked, runL2Preflight: true, started, failures, interactive: false, requireOffline: true);
+
+                if (kind == StartFailKind.CloneDisk)
+                {
+                    // 克隆盘类失败：与手动启动同样整套重试一次（不再重跑 L2 预检）
+                    Log(Locale.T("main.log.cloneRetry"));
+                    int failuresBeforeStop = failures.Count;
+                    await StopStartedAsync(started, failures);
+                    if (failures.Count > failuresBeforeStop)
+                    {
+                        Log(Locale.T("main.log.startAborted"));
+                        Log(Locale.T("main.log.autostart.failed", string.Join(Environment.NewLine, failures)));
+                        AbortAutoStart();
+                        return;
+                    }
+
+                    await Task.Delay(CloneRetryDelayMs);
+                    started.Clear();
+                    failures.Clear();
+                    kind = await StartAllAsync(picked, runL2Preflight: false, started, failures, interactive: false, requireOffline: true);
+                }
+
+                if (kind != StartFailKind.None)
+                {
+                    // 全成或全不成：把本次已起来的会话全部停掉（盘保持脱机，不自动联机）
+                    await StopStartedAsync(started, failures);
+                    Log(Locale.T("main.log.startAborted"));
+                    if (failures.Count > 0)
+                    {
+                        Log(Locale.T("main.log.autostart.failed", string.Join(Environment.NewLine, failures)));
+                    }
+                    AbortAutoStart();
+                    return;
+                }
+
+                _sessions.AddRange(started);
+                Log(Locale.T("main.log.multiDiskSummary", picked.Count));
+                ShowAutoStartBalloon(Locale.T("autostart.notice.startedTitle"),
+                    Locale.T("autostart.notice.started", picked.Count), ToolTipIcon.Info);
+            }
+            finally
+            {
+                _targetOperationPending = false;
+                _targetOperationStarting = false;
+                RefreshStatus();
+            }
+        }
+
+        /// <summary>
+        /// 【开机自动启动】中止：只写主界面日志 + 托盘气泡（不弹模态框）。
+        /// 具体原因应由调用方在调用本方法之前写进主界面日志。
+        /// </summary>
+        private void AbortAutoStart()
+        {
+            Log(Locale.T("main.log.autostart.aborted"));
+            ShowAutoStartBalloon(Locale.T("autostart.notice.abortedTitle"),
+                Locale.T("autostart.notice.abortedBody"), ToolTipIcon.Warning);
+        }
+
+        /// <summary>
+        /// 自动启动的结果提示：托盘气泡。托盘图标在界面进程里常驻可见，这里只负责弹气泡。
+        /// </summary>
+        private void ShowAutoStartBalloon(string title, string body, ToolTipIcon icon)
+        {
+            if (_serviceHost) return;   // 无界面服务宿主：没有托盘/气泡
+            try
+            {
+                _tray.BalloonTipTitle = title;
+                _tray.BalloonTipText = body;
+                _tray.BalloonTipIcon = icon;
+                _tray.ShowBalloonTip(10000);
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"自动启动气泡提示失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>把盘身份串（`型号|序列号`）翻成可读文字，用于等待超时日志</summary>
+        private static string FormatIdentityForDisplay(string identity) => DiskText.Identity(identity);
+
         /// <summary>
         /// 「校验 L2」前的占用检查：校验同样会把源盘脱机（`PhysicalDiskHandle.OpenReadOnly`），
         /// 所以与启动用同一套检查，只是文案 / 按钮换成“校验”口径。
@@ -1504,7 +1851,24 @@ namespace FlyDisk
         private Session CreateSession(PhysicalDiskInfo? disk, int index)
         {
             DiskConfig config = BuildSessionConfig(disk, index);
-            var engine = new TargetService(config);
+
+            // 克隆卷的盘符偏好：上次记忆的盘符 > 源盘当前盘符（交互启动时源盘还联机，能看到它）
+            string preferredCloneLetter = string.Empty;
+            if (disk != null)
+            {
+                string identity = PhysicalDiskHandle.DescribeIdentity(disk);
+                _state.CloneDriveLetters ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                if (_state.CloneDriveLetters.TryGetValue(identity, out string? saved) && !string.IsNullOrWhiteSpace(saved))
+                {
+                    preferredCloneLetter = saved;
+                }
+                else if (disk.DriveLetters.Count > 0)
+                {
+                    preferredCloneLetter = disk.DriveLetters[0];
+                }
+            }
+
+            var engine = new TargetService(config, preferredCloneLetter);
 
             // 发起程序登录（iSCSI 连接成功）：引擎在工作线程上抛事件，这里直接交给 Log——
             // Log 自身会切回 UI 线程（InvokeRequired），且文案在 UI 侧现取（Locale.T），跟随当前语言。
@@ -1523,7 +1887,7 @@ namespace FlyDisk
         ///
         /// 没有条目的盘 = 合法的不启用 L2；其它盘的空条目不影响本次启动。
         /// </summary>
-        private bool ValidateL2ConfigForStart(IReadOnlyList<PhysicalDiskInfo> disks)
+        private bool ValidateL2ConfigForStart(IReadOnlyList<PhysicalDiskInfo> disks, bool interactive = true)
         {
             var incomplete = new List<string>();
             foreach (PhysicalDiskInfo disk in disks)
@@ -1538,6 +1902,11 @@ namespace FlyDisk
             if (incomplete.Count == 0) return true;
 
             Log(Locale.T("main.log.l2IncompleteConfig"));
+            if (!interactive)
+            {
+                Log(Locale.T("main.log.autostart.l2Incomplete", string.Join(Locale.T("disk.attrSeparator"), incomplete)));
+                return false;
+            }
             Dialogs.Notice(this, Locale.T("dialog.l2IncompleteConfig"),
                 Locale.T("main.msg.l2IncompleteConfig", string.Join(Environment.NewLine, incomplete)));
             return false;
@@ -1551,22 +1920,25 @@ namespace FlyDisk
         /// 单盘（或每盘各占一卷）仍由逐盘检查负责，行为与文案都不变。
         /// 在任何盘动手之前完成，放不下就整批拒绝。
         /// </summary>
-        private bool ValidateL2SpaceForStart(IReadOnlyList<PhysicalDiskInfo> disks)
+        private bool ValidateL2SpaceForStart(IReadOnlyList<PhysicalDiskInfo> disks, bool interactive = true)
         {
             try
             {
-                return ValidateL2SpaceForStartCore(disks);
+                return ValidateL2SpaceForStartCore(disks, interactive);
             }
             catch (Exception ex)
             {
                 // 约定：不静默。预检本身出意外 ⇒ 报错并中止（此刻还没动任何盘）
                 Log(Locale.T("main.log.l2PreflightFailed", ex.Message));
-                Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"), Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                if (interactive)
+                {
+                    Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"), Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                }
                 return false;
             }
         }
 
-        private bool ValidateL2SpaceForStartCore(IReadOnlyList<PhysicalDiskInfo> disks)
+        private bool ValidateL2SpaceForStartCore(IReadOnlyList<PhysicalDiskInfo> disks, bool interactive)
         {
             var volumes = new Dictionary<string, VolumeBudget>(StringComparer.OrdinalIgnoreCase);
             foreach (PhysicalDiskInfo disk in disks)
@@ -1623,8 +1995,11 @@ namespace FlyDisk
 
             string detail = string.Join(Environment.NewLine, over);
             Log(Locale.T("main.log.l2SpaceOvercommit", detail));
-            Dialogs.Notice(this, Locale.T("dialog.l2OverCapacity"),
-                Locale.T("main.msg.l2SpaceOvercommit", detail));
+            if (interactive)
+            {
+                Dialogs.Notice(this, Locale.T("dialog.l2OverCapacity"),
+                    Locale.T("main.msg.l2SpaceOvercommit", detail));
+            }
             return false;
         }
 
@@ -1645,7 +2020,8 @@ namespace FlyDisk
         /// </summary>
         private async Task<StartFailKind> StartAllAsync(
             IReadOnlyList<PhysicalDiskInfo> picked, bool runL2Preflight,
-            List<Session> started, List<string> failures)
+            List<Session> started, List<string> failures, bool interactive = true, bool requireOffline = false,
+            bool skipL2Preflight = false, IReadOnlyList<bool>? preflightAllowOnlineLedger = null)
         {
             for (int index = 0; index < picked.Count; index++)
             {
@@ -1654,13 +2030,36 @@ namespace FlyDisk
 
                 try
                 {
+                    // 【自动启动安全守卫】目标盘此刻若处于联机状态（脱机属性未保留 / 被手动联机 /
+                    // 刚接入的新盘等），说明系统可能已经挂载过它、甚至有程序正在使用；
+                    // 自动启动不替用户把它从脚下抽走，直接中止，交由用户手动「启动加速」处理。
+                    // 这样彻底排除「系统按源盘写一份、FlyDisk 按克隆盘写一份」的双写/缓存错位风险。
+                    // （requireOffline 只在开机自动启动链路为 true；界面明确点选的启动不走这道守卫。）
+                    if (requireOffline)
+                    {
+                        bool onlineNow = PhysicalDiskHandle.Probe(disk.DiskNumber).IsOnline;
+                        if (onlineNow)
+                        {
+                            Log(Locale.T("main.log.autostart.online", DiskText.Full(disk)));
+                            return StartFailKind.Cancelled;
+                        }
+                    }
+
                     // 创建会话本身也可能失败（L2 初始化失败 / 配置异常）——放在 try 里，
                     // 按"不可恢复"整体终止，而不是让异常冒到 ThreadException。
                     session = CreateSession(disk, index);
 
-                    // L2 预检只在第一轮做；重试时不再问用户（他刚才已经对 L2 拍过板）
+                    // L2 预检只在第一轮做；重试时不再问用户（他刚才已经对 L2 拍过板）。
+                    // 服务模式手动启动：界面进程已经交互式预检过（含容量缩放确认 / 校验 / 清空 / 无视风险），
+                    // 这里直接取界面给出的“允许联机账本”结果，不再用无交互模式重判一遍（否则会误中止）。
                     bool allowOnlineLedger = false;
-                    if (runL2Preflight && !RunL2Preflight(session.Config, disk, out allowOnlineLedger))
+                    if (skipL2Preflight)
+                    {
+                        allowOnlineLedger = preflightAllowOnlineLedger != null
+                            && index < preflightAllowOnlineLedger.Count
+                            && preflightAllowOnlineLedger[index];
+                    }
+                    else if (runL2Preflight && !RunL2Preflight(session.Config, disk, out allowOnlineLedger, interactive))
                     {
                         Log(Locale.T("main.log.startCancelledAtL2", DiskText.Full(disk)));
                         return StartFailKind.Cancelled;
@@ -1706,19 +2105,19 @@ namespace FlyDisk
         /// 用户在热插拔盘的提示里选了「无视风险启动」⇒ true（透传给引擎，见 BlockSourceInfo.AllowOnlineLedger）。
         /// 其余情况一律 false。
         /// </param>
-        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk, out bool allowOnlineLedger)
+        private bool RunL2Preflight(DiskConfig config, PhysicalDiskInfo disk, out bool allowOnlineLedger, bool interactive = true)
         {
             allowOnlineLedger = false;
 
             // 本次**不启用 L2**、但缓存目录里还留着**这块盘**的 L2 账本时，先问用户
             // （此刻还没脱机、系统状态一点没动；详细理由见 ConfirmL2LedgerUnused）。
-            if (!ConfirmL2LedgerUnused(config, disk)) return false;
+            if (!ConfirmL2LedgerUnused(config, disk, interactive)) return false;
 
             // **联机状态必须取"此刻"的**：`disk` 是选盘那一刻的快照，「校验 L2」跑完会把源盘脱机，
             // 紧随其后的启动若还看旧快照就会继续判"联机"、逼用户再点一次。
             bool wasOnlineNow = PhysicalDiskHandle.Probe(disk.DiskNumber).IsOnline;
             return PrepareL2BeforeStart(config, BlockSourceInfo.FromDisk(disk, wasOnlineNow),
-                disk.DiskNumber, localOnlineCheck: true, out allowOnlineLedger, disk);
+                disk.DiskNumber, localOnlineCheck: true, out allowOnlineLedger, disk, interactive);
         }
 
         /// <summary>
@@ -1884,8 +2283,8 @@ namespace FlyDisk
         /// **刻意放在 UI 层、启动之前**（而不是让引擎抛异常）：这只是"看一眼 L2 文件 + 比身份 + 问用户"，
         /// 引擎没有交互能力；放在这里还能保证用户中止时系统状态一点都没动。
         /// </summary>
-        /// <returns>true = 可以继续启动；false = 用户选择中止</returns>
-        private bool ConfirmL2LedgerUnused(DiskConfig config, PhysicalDiskInfo target)
+        /// <returns>true = 可以继续启动；false = 用户选择中止（或 <paramref name="interactive"/> 为 false 时需要人工拍板）</returns>
+        private bool ConfirmL2LedgerUnused(DiskConfig config, PhysicalDiskInfo target, bool interactive = true)
         {
             if (config.EnableSsdCache) return true;   // 本次用 L2，账本归引擎自己管
 
@@ -1900,8 +2299,11 @@ namespace FlyDisk
                 // 看一眼失败不能当作「没有 L2」：若实际存在干净账本而这里放行，
                 // 本次仅 L1 写透传会改写源盘，下次启用 L2 可能误采信旧账本 —— 必须 fail-closed。
                 LogService.DebugFile($"仅 L1 账本检查失败，中止启动：{ex.Message}");
-                Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"),
-                    Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                if (interactive)
+                {
+                    Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"),
+                        Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                }
                 return false;
             }
 
@@ -1915,6 +2317,13 @@ namespace FlyDisk
             {
                 LogService.DebugFile($"磁盘 {target.DiskNumber} 的 L2 账本已失效或不可判定，跳过“仅 L1”提示");
                 return true;
+            }
+
+            // 无交互模式（自动启动）：需要用户拍板"继续并让账本失效 / 中止"⇒ 不替他选，中止
+            if (!interactive)
+            {
+                Log(Locale.T("main.log.autostart.needManualL2", DiskText.Full(target)));
+                return false;
             }
 
             int unusedChoice = Dialogs.Choose(this, Locale.T("dialog.l2UnusedLedger"),
@@ -1971,7 +2380,7 @@ namespace FlyDisk
         /// </param>
         /// <returns>true = 可以继续启动；false = 用户中止或预检失败</returns>
         private bool PrepareL2BeforeStart(DiskConfig config, BlockSourceInfo source, int diskNumber,
-            bool localOnlineCheck, out bool allowOnlineLedger, PhysicalDiskInfo? disk = null)
+            bool localOnlineCheck, out bool allowOnlineLedger, PhysicalDiskInfo? disk = null, bool interactive = true)
         {
             allowOnlineLedger = false;
             try
@@ -2001,9 +2410,14 @@ namespace FlyDisk
                         string configuredText = CapacityText(configuredSlots, earlyGeometry);
                         string effectiveText = CapacityText(effectiveSlots, earlyGeometry);
                         string reserveText = ServiceConstants.FormatBytes(SsdCacheService.KeepFreeBytes);
+                        Log(Locale.T("main.log.l2OverCapacity", configuredText, effectiveText));
+                        if (!interactive)
+                        {
+                            Log(Locale.T("main.log.autostart.needManualL2", diskText));
+                            return false;
+                        }
                         Dialogs.Notice(this, Locale.T("dialog.l2OverCapacity"),
                             Locale.T("main.msg.l2OverCapacity", configuredText, effectiveText, reserveText));
-                        Log(Locale.T("main.log.l2OverCapacity", configuredText, effectiveText));
                         return false;
                     }
                 }
@@ -2015,12 +2429,12 @@ namespace FlyDisk
 
                 if (probe.Status == L2LedgerStatus.Incompatible)
                 {
-                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerIncompatible");
+                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerIncompatible", interactive);
                 }
 
                 if (probe.Status == L2LedgerStatus.Corrupt)
                 {
-                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerCorrupt");
+                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerCorrupt", interactive);
                 }
 
                 // 容器不属于这块盘（目录被复用 / 换了盘）⇒ 同样只能清空
@@ -2029,11 +2443,11 @@ namespace FlyDisk
                 {
                     LogService.DebugFile(
                         $"L2 预检：缓存目录归属 0x{probe.OwnerIdentity:X16} 与当前盘 0x{expectedIdentity:X16} 不符");
-                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerCorrupt");
+                    return HandleUnsuitableLedger(config, diskText, "main.msg.l2LedgerCorrupt", interactive);
                 }
 
                 // ①′ **块大小必须与容器一致**：不一致时连校验都跑不了，只能清空重建或中止。
-                if (!HandleBlockSizeMismatch(config, diskText)) return false;
+                if (!HandleBlockSizeMismatch(config, diskText, interactive)) return false;
 
                 // ② 判定可信度（详见 docs/L2可信判据改造_SMART写入计数与账本v4.md）
                 bool bypassAllowed = localOnlineCheck && _config.AllowRiskBypass;
@@ -2083,6 +2497,14 @@ namespace FlyDisk
 
                 if (untrusted.Length > 0)
                 {
+                    // 无交互模式（自动启动）：任何"不可信"都要用户拍板（校验 / 清空 / 无视风险 / 中止），
+                    // 绝不替用户自动选任何一项，也不自动绕过 —— 直接中止。
+                    if (!interactive)
+                    {
+                        Log(Locale.T("main.log.autostart.l2Untrusted", diskText, untrusted));
+                        return false;
+                    }
+
                     if (!localOnlineCheck)
                     {
                         // 远程形态**不支持逐块校验**（要把整个缓存大小的数据从对端传回来），只能清空重建
@@ -2112,7 +2534,7 @@ namespace FlyDisk
                         {
                             allowOnlineLedger = true;
                             Log(Locale.T("main.log.l2BypassRisk", diskNumber));
-                            return ConfirmCapacityChange(config, diskText);
+                            return ConfirmCapacityChange(config, diskText, interactive);
                         }
                         if (choice == 3)
                         {
@@ -2171,13 +2593,16 @@ namespace FlyDisk
                 }
 
                 // ③ 容量变了吗 / 超过缓存盘可用空间了吗
-                return ConfirmCapacityChange(config, diskText);
+                return ConfirmCapacityChange(config, diskText, interactive);
             }
             catch (Exception ex)
             {
                 // 约定：不静默。预检本身出意外 ⇒ **报错中止**（并告诉用户从哪手动清掉）
                 Log(Locale.T("main.log.l2PreflightFailed", ex.Message));
-                Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"), Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                if (interactive)
+                {
+                    Dialogs.Fail(this, Locale.T("dialog.fail.l2Preflight"), Locale.T("main.msg.l2PreflightFailed", ex.Message));
+                }
                 return false;
             }
         }
@@ -2222,8 +2647,14 @@ namespace FlyDisk
         }
 
         /// <summary>账本格式不兼容 / 损坏：只能「清空重建 / 中止」。</summary>
-        private bool HandleUnsuitableLedger(DiskConfig config, string diskText, string reasonKey)
+        private bool HandleUnsuitableLedger(DiskConfig config, string diskText, string reasonKey, bool interactive = true)
         {
+            if (!interactive)
+            {
+                Log(Locale.T("main.log.autostart.needManualL2", diskText));
+                return false;
+            }
+
             int choice = Dialogs.Choose(this, Locale.T("dialog.l2NeedsHandle"),
                 Locale.T(reasonKey, diskText),
                 Locale.T("l2.choose.clearAndStart"), Locale.T("l2.choose.abort"));
@@ -2258,12 +2689,18 @@ namespace FlyDisk
         /// 块大小与盘上容器不一致时（手改 config.json / 搬过目录 / 回滚旧版本）询问「清空重建 / 中止」。
         /// 返回 true = 可以继续（没有容器 / 没有冲突 / 用户选择清空并已删掉）；false = 用户中止。
         /// </summary>
-        private bool HandleBlockSizeMismatch(DiskConfig config, string diskText)
+        private bool HandleBlockSizeMismatch(DiskConfig config, string diskText, bool interactive = true)
         {
             if (!config.EnableSsdCache || string.IsNullOrWhiteSpace(config.SsdCachePath)) return true;
             if (config.RuntimeGeometry is not { } geometry) return true;
             if (!SsdCacheService.TryPeekContainerSlotCount(config, out _, out int storedBlockBytes)) return true;
             if (storedBlockBytes <= 0 || storedBlockBytes == geometry.BlockSize) return true;
+
+            if (!interactive)
+            {
+                Log(Locale.T("main.log.autostart.needManualL2", diskText));
+                return false;
+            }
 
             int choice = Dialogs.Choose(this, Locale.T("dialog.l2BlockMismatch"),
                 Locale.T("main.msg.l2BlockMismatch", diskText, storedBlockBytes, geometry.BlockSize),
@@ -2284,13 +2721,13 @@ namespace FlyDisk
         /// ② **容量与上次不同**（用户改过上限）⇒ 说明将放大 / 缩小并保留缓存，由用户确认。
         /// </summary>
         /// <returns>true = 可以继续启动；false = 用户选择中止 / 容量超限</returns>
-        private bool ConfirmCapacityChange(DiskConfig config, string diskText)
+        private bool ConfirmCapacityChange(DiskConfig config, string diskText, bool interactive = true)
         {
             if (!config.EnableSsdCache) return true;                    // 本次不用 L2：没有容量可谈
             if (config.RuntimeGeometry is not { } geometry) return true; // 远程 / 未解析：不做本地容量预检
 
             // ①′ 块大小不符（预检前段已问过；这里兜底，避免绕过预检的调用路径）
-            if (!HandleBlockSizeMismatch(config, diskText)) return false;
+            if (!HandleBlockSizeMismatch(config, diskText, interactive)) return false;
 
             int configuredSlots = SsdCacheService.ConfiguredSlotCountFor(config);   // 标称（不夹取）
             int effectiveSlots = SsdCacheService.ComputeSlotCountFor(config);       // 实际（可用空间上限）
@@ -2304,9 +2741,14 @@ namespace FlyDisk
             //    必须放在"有没有账本"之前：新建缓存时同样要拦住超限配置。
             if (effectiveSlots < configuredSlots)
             {
+                Log(Locale.T("main.log.l2OverCapacity", configuredText, effectiveText));
+                if (!interactive)
+                {
+                    Log(Locale.T("main.log.autostart.needManualL2", diskText));
+                    return false;
+                }
                 Dialogs.Notice(this, Locale.T("dialog.l2OverCapacity"),
                     Locale.T("main.msg.l2OverCapacity", configuredText, effectiveText, reserveText));
-                Log(Locale.T("main.log.l2OverCapacity", configuredText, effectiveText));
                 return false;
             }
 
@@ -2318,6 +2760,13 @@ namespace FlyDisk
 
             string oldText = CapacityText(oldSlots, geometry);
             string messageKey = effectiveSlots < oldSlots ? "main.msg.l2ResizeShrink" : "main.msg.l2ResizeGrow";
+
+            // 无交互模式（自动启动）：容量缩放要用户拍板 ⇒ 不替他确认，中止
+            if (!interactive)
+            {
+                Log(Locale.T("main.log.autostart.needManualL2", diskText));
+                return false;
+            }
 
             int resizeChoice = Dialogs.Choose(this, Locale.T("dialog.l2Resize"),
                 Locale.T(messageKey, configuredText, oldText, effectiveText, reserveText),
@@ -2348,11 +2797,36 @@ namespace FlyDisk
             TargetService engine, PhysicalDiskInfo target, bool allowOnlineLedger)
         {
             EngineResult result = await Task.Run(() => engine.Start(target, allowOnlineLedger));
-            if (result.Ok) return (true, string.Empty);
+            if (result.Ok)
+            {
+                RememberCloneDriveLetter(engine, target);
+                return (true, string.Empty);
+            }
 
             // Rejected：预期内的拒绝（选错盘 / 参数不对）
             Log(Locale.T("main.log.startFailed", result.Message));
             return (false, result.Message);
+        }
+
+        /// <summary>记下这次克隆卷实际拿到的盘符（下次启动若 Windows 未还原盘符，优先按它分配）</summary>
+        private void RememberCloneDriveLetter(TargetService engine, PhysicalDiskInfo target)
+        {
+            string letter = engine.CloneDriveLetter;
+            if (string.IsNullOrWhiteSpace(letter)) return;
+            try
+            {
+                string identity = PhysicalDiskHandle.DescribeIdentity(target);
+                _state.CloneDriveLetters ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                if (_state.CloneDriveLetters.TryGetValue(identity, out string? old) &&
+                    string.Equals(old, letter, StringComparison.OrdinalIgnoreCase)) return;
+                _state.CloneDriveLetters[identity] = letter;
+                StateService.Save(_state, out _);
+                LogService.DebugFile($"克隆盘盘符：已记住「{identity}」的克隆卷盘符 {letter}。");
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"克隆盘盘符：记录盘符失败（忽略）：{ex.Message}");
+            }
         }
 
         /// <summary>整套重试前等多久（毫秒）：既让刚建立的 iSCSI 会话稳定下来，也让系统把设备栈收拾干净</summary>
@@ -2498,6 +2972,15 @@ namespace FlyDisk
             {
                 _targetOperationPending = false;
                 RefreshStatus();
+                if (_exitAfterStop)
+                {
+                    _exitAfterStop = false;
+                    if (!IsAnyTargetRunning && !HasTargetWork)
+                    {
+                        _forceExit = true;
+                        Close();
+                    }
+                }
             }
         }
 
@@ -2509,6 +2992,33 @@ namespace FlyDisk
         /// </summary>
         private async Task<bool> HandleStopFailureAsync(Session session, EngineResult failed, bool remoteSession)
         {
+            // 本地盘、且失败原因只是「本程序自己的 iSCSI 会话登不出去」（Windows 拒绝登出——通常还有程序
+            // 打开着克隆盘 F: 上的文件/目录）⇒ 【自动安全停止】：不弹三分支框，先刷写并卸载克隆盘卷，
+            // 再走强制收尾；成功则直接按"已停止"返回。只有自动安全停止本身出错/未成功时才回退到分支框。
+            if (!remoteSession && failed.FailureKind == StopFailureKind.InitiatorLogoutFailed)
+            {
+                Log(Locale.T("stop.autoForce.begin"));
+                try
+                {
+                    EngineResult safe = await Task.Run(session.Engine.ForceStopSafely);
+                    if (safe.Ok)
+                    {
+                        _sessions.Remove(session);
+                        string diskText = session.Disk != null
+                            ? DiskText.Full(session.Disk, forceOffline: true)
+                            : session.Engine.ListenEndpoint;
+                        Log(Locale.T("main.log.stopForcedSafe", diskText, LedgerText(session.Engine.LastLedgerCommit)));
+                        return true;
+                    }
+                    LogService.DebugFile($"自动安全停止未成功：{safe.Message}");
+                }
+                catch (Exception ex)
+                {
+                    LogService.DebugFile($"自动安全停止异常，回退到手动分支框：{ex}");
+                }
+                Log(Locale.T("stop.autoForce.failed"));
+            }
+
             string reason = DescribeStopFailure(failed);
             string head = session.Disk == null || remoteSession
                 ? Locale.T("stop.branch.remoteTarget", reason)
@@ -2602,6 +3112,19 @@ namespace FlyDisk
         /// </summary>
         private void RefreshStatus()
         {
+            if (_serviceHost) return;   // 无界面服务宿主：没有状态栏要刷
+            // 服务客户端模式：界面进程里没有本地/远程活动时只渲染服务快照；
+            // 若远程在界面进程里活动（配对 / 监听 / 远程会话 / 启停中），临时按本地渲染分支显示与响应。
+            if (_serviceClient && !HasUiLocalActivity) { RefreshStatusForServiceClient(); return; }
+            RefreshStatusLocal();
+        }
+
+        /// <summary>
+        /// 本地 / 远程形态的状态渲染（原 RefreshStatus 的主体）。
+        /// 服务客户端模式下远程活动期间也走这里；此时与服务冲突的菜单入口统一置灰。
+        /// </summary>
+        private void RefreshStatusLocal()
+        {
             CacheStats? stats;
             try
             {
@@ -2627,6 +3150,23 @@ namespace FlyDisk
 
             // 「远程」只在**本地加速运行中**置灰；远程形态下要能打开（查看状态、断开）
             _remoteMenuItem.Enabled = !HasTargetWork && !(anyRunning && _peer == null);
+
+            // 服务客户端模式下远程活动期间：远程已由界面进程承载，与服务冲突的入口全部置灰
+            if (_serviceClient)
+            {
+                UpdateServiceMenuItemText();
+                bool remotePhase = _peer != null || _remoteListener != null || _remoteStartPending;
+                if (remotePhase)
+                {
+                    设置ToolStripMenuItem.Enabled = false;
+                    _verifyL2MenuItem.Enabled = false;
+                    _reonlineMenuItem.Enabled = false;
+                }
+                if (_serviceMenuItem != null)
+                {
+                    _serviceMenuItem.Enabled = !remotePhase && !anyRunning && !HasTargetWork;
+                }
+            }
 
             if (HasTargetWork)
             {
@@ -2744,6 +3284,12 @@ namespace FlyDisk
 
         private void Log(string message)
         {
+            if (_serviceHost)
+            {
+                // 服务宿主：不碰任何窗口控件，写进环形缓冲（供界面客户端拉取）并落诊断日志
+                ServiceHostRecordLog(message);
+                return;
+            }
             if (txtLog.InvokeRequired)
             {
                 // 窗口正在关闭 / 句柄已销毁：丢弃日志，避免后台线程向已销毁控件投递抛异常
@@ -2769,14 +3315,18 @@ namespace FlyDisk
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            LogService.DebugFile($"界面：OnFormClosing reason={e.CloseReason} forceExit={_forceExit} visible={Visible}");
+            _autoStartWaiting = false;   // 窗口要关了：取消仍在轮询的自动启动等待
             // 加速期间**关闭主窗口 = 缩到托盘**（不退出）：程序与加速都继续跑，窗口只是藏起来，
             // 这样"手滑关掉"再也不会把盘留在脱机状态。
             // 真正退出的路径只有一条：**先点「停止加速」，再关窗口**（那时 IsRunning 为假，走下面的正常关闭）。
-            if (e.CloseReason == CloseReason.UserClosing && (IsAnyTargetRunning || HasTargetWork))
+            // 服务客户端模式：加速在后台服务里，远程在跑/忙时同理缩到托盘（关界面≠停加速）。
+            bool serviceActive = _serviceClient && _svcLastStatus?.ServiceAvailable == true
+                && (_svcLastStatus.RunningCount > 0 || _svcLastStatus.Busy);
+            if (!_forceExit && e.CloseReason == CloseReason.UserClosing && (IsAnyTargetRunning || HasTargetWork || serviceActive))
             {
                 e.Cancel = true;
-                _tray.Visible = true;   // 窗口藏起来了，通知区补一个入口（窗口在屏幕上时它是隐藏的）
-                Hide();   // **只藏主窗口**：检查器是独立顶层窗口、悬浮方块归检查器自己管，都不跟着走
+                Hide();   // **只藏主窗口**：检查器是独立顶层窗口、悬浮方块归检查器自己管，都不跟着走；托盘图标常驻不变
                 return;
             }
 
@@ -2799,17 +3349,77 @@ namespace FlyDisk
             base.OnFormClosing(e);
         }
 
-        /// <summary>把主窗口从托盘叫回来（单击托盘图标；或第二个实例请我们到前台）</summary>
+        /// <summary>
+        /// --tray（服务模式登录托盘自启）：把首次显示请求吞掉，只创建句柄与消息循环，主窗口不显示也不闪一下；
+        /// 点托盘还原时由 <see cref="RestoreFromTray"/> 置 <see cref="_allowShow"/> 再正常显示。
+        /// 不用「构造时最小化 + OnShown 里 Hide + 改 ShowInTaskbar」：那套会重建窗口句柄，且登录时
+        /// 窗口状态容易和 WinForms 的 Application.Run(mainForm) 生命周期打架（曾出现进程静默退出、托盘变幽灵图标）。
+        /// </summary>
+        protected override void SetVisibleCore(bool value)
+        {
+            if (_startInTray && !_allowShow)
+            {
+                if (!IsHandleCreated) CreateHandle();
+                if (!_trayStartLogged)
+                {
+                    _trayStartLogged = true;
+                    LogService.DebugFile("托盘自启：主窗口保持隐藏，仅显示通知区图标。");
+                }
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        /// <summary>
+        /// 把主窗口从托盘叫回来（单击托盘图标；或第二个实例请我们到前台）；托盘图标常驻不撤
+        /// </summary>
         private void RestoreFromTray()
         {
+            if (IsDisposed) return;
+            _allowShow = true;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            _tray.Visible = false;   // 窗口回到屏幕上，通知区图标随即撤掉
             Activate();
             BringToFront();
             // Activate/BringToFront 对一个"后台进程"未必真能把窗口提到最前（Windows 的前台抢占限制），
             // 再补一次 SetForegroundWindow——第二个实例已经用 AllowSetForegroundWindow 替我们预授权了。
             SetForegroundWindow(Handle);
+            LogService.DebugFile($"托盘：主窗口已还原（Visible={Visible}，State={WindowState}）。");
+        }
+
+        /// <summary>
+        /// 托盘右键「退出 FlyDisk」：本地加速/远程仍在跑时先确认并走正常安全停止，收尾完成后退出；
+        /// 后台服务模式下服务照常在后台运行（退出的是界面进程）。
+        /// </summary>
+        private void ExitFromTray()
+        {
+            if (_serviceHost || IsDisposed) return;
+            LogService.DebugFile("托盘：点击「退出 FlyDisk」。");
+            _autoStartWaiting = false;
+
+            if (HasTargetWork)
+            {
+                Dialogs.Notice(this, Locale.T("tray.msg.title"), Locale.T("tray.msg.busy"));
+                RestoreFromTray();
+                return;
+            }
+
+            bool localActive = IsAnyTargetRunning || _sessions.Count > 0 ||
+                _peer != null || _remoteListener != null || _remoteStartPending;
+            if (localActive)
+            {
+                if (!Dialogs.Proceed(this, Locale.T("tray.exit.title"), Locale.T("tray.exit.body"))) return;
+                if (IsAnyTargetRunning)
+                {
+                    _exitAfterStop = true;
+                    StopTarget();
+                    return;
+                }
+            }
+
+            _forceExit = true;
+            Close();
         }
 
         /// <summary>
@@ -2832,6 +3442,7 @@ namespace FlyDisk
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            LogService.DebugFile($"界面：OnFormClosed reason={e.CloseReason}（消息循环即将结束）");
             _peer?.Dispose();
             // 先摘引用再 Stop：否则 AcceptLoop 会把这个已死的监听器当成"垃圾连接"，
             // 在退出过程里空转刷日志（每圈一次 Invoke + 一行字符串）。
@@ -2839,6 +3450,7 @@ namespace FlyDisk
             _remoteListener = null;
             try { listener?.Stop(); } catch { /* 已经停了 */ }
             _tray.Dispose();   // Dispose 会一并把图标从通知区撤掉：进程退出后不该残留一个点不动的死图标
+            _trayMenu.Dispose();
             _inspector?.Dispose();
             base.OnFormClosed(e);
         }

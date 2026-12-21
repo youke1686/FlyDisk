@@ -41,16 +41,27 @@ namespace FlyDisk
     ///
     /// 只渲染**当前选中的那一页**（切页时再渲一次）：两页内容差得远，没必要每秒都算一遍。
     /// </summary>
+    /// <summary>
+    /// 检查器的一路数据源。本地模式 = 一个实时引擎（<see cref="Key"/> 是 TargetService 实例本身）；
+    /// 后台服务模式 = 服务端快照的转发（<see cref="Key"/> 是稳定的字符串，<see cref="Snapshot"/> 返回该拍快照）。
+    /// </summary>
+    public sealed class InspectorTarget
+    {
+        public required object Key { get; init; }
+        public required string Label { get; init; }
+        public required Func<CacheStats?> Snapshot { get; init; }
+    }
+
     public partial class Inspector : ThemedForm, ILocalizable
     {
-        /// <summary>取当前会话引擎列表（打开期间会话可能增减，所以每秒现取）</summary>
-        private readonly Func<IReadOnlyList<TargetService>> _getEngines;
+        /// <summary>取当前数据源列表（打开期间会话可能增减，所以每秒现取）</summary>
+        private readonly Func<IReadOnlyList<InspectorTarget>> _getTargets;
 
-        /// <summary>上一次取到的引擎列表（用来判断"会话集合变没变"，只在变化时重建下拉项）</summary>
-        private List<TargetService> _engines = new();
+        /// <summary>上一次取到的数据源列表（用来判断"会话集合变没变"，只在变化时重建下拉项）</summary>
+        private List<InspectorTarget> _targets = new();
 
-        /// <summary>简要页当前显示的引擎</summary>
-        private TargetService? _selected;
+        /// <summary>简要页当前显示的数据源</summary>
+        private InspectorTarget? _selected;
 
         /// <summary>重建下拉项时压住 SelectedIndexChanged，避免递归 Render</summary>
         private bool _syncingPicker;
@@ -85,28 +96,28 @@ namespace FlyDisk
             public double PeakSourceMBps;
         }
 
-        private readonly Dictionary<TargetService, SpeedState> _speedStates = new();
+        private readonly Dictionary<object, SpeedState> _speedStates = new();
 
-        private SpeedState GetSpeedState(TargetService engine)
+        private SpeedState GetSpeedState(object key)
         {
-            if (!_speedStates.TryGetValue(engine, out SpeedState? state))
+            if (!_speedStates.TryGetValue(key, out SpeedState? state))
             {
                 state = new SpeedState();
-                _speedStates[engine] = state;
+                _speedStates[key] = state;
             }
             return state;
         }
 
-        public Inspector(Func<IReadOnlyList<TargetService>> getEngines)
+        public Inspector(Func<IReadOnlyList<InspectorTarget>> getTargets)
         {
             InitializeComponent();
-            _getEngines = getEngines;
+            _getTargets = getTargets;
 
             tabPages.SelectedIndexChanged += (s, e) => Render();
             cmbDisk.SelectedIndexChanged += (s, e) =>
             {
                 if (_syncingPicker) return;
-                _selected = (cmbDisk.SelectedItem as DiskItem)?.Engine;
+                _selected = (cmbDisk.SelectedItem as DiskItem)?.Target;
                 Render();
             };
 
@@ -148,30 +159,30 @@ namespace FlyDisk
         }
 
         private readonly record struct Frame(
-            TargetService Engine, CacheStats? Stats, ReadSpeeds Speeds, string? Error);
+            InspectorTarget Target, CacheStats? Stats, ReadSpeeds Speeds, string? Error);
 
-        /// <summary>下拉项：显示文字与引擎绑在一起（ComboBox 直接放引擎对象只会显示类型名）</summary>
+        /// <summary>下拉项：显示文字与数据源绑在一起（ComboBox 直接放对象只会显示类型名）</summary>
         private sealed class DiskItem
         {
-            public required TargetService Engine { get; init; }
+            public required InspectorTarget Target { get; init; }
             public required string Text { get; init; }
             public override string ToString() => Text;
         }
 
         private void Render(bool sampleSpeeds = false)
         {
-            List<TargetService> engines = _getEngines().ToList();
-            SyncDiskPicker(engines);
+            List<InspectorTarget> targets = _getTargets().ToList();
+            SyncDiskPicker(targets);
 
-            var frames = new List<Frame>(engines.Count);
-            foreach (TargetService engine in engines)
+            var frames = new List<Frame>(targets.Count);
+            foreach (InspectorTarget target in targets)
             {
-                SpeedState state = GetSpeedState(engine);
+                SpeedState state = GetSpeedState(target.Key);
                 CacheStats? stats = null;
                 string? error = null;
                 try
                 {
-                    stats = engine.CreateSnapshot();
+                    stats = target.Snapshot();
                 }
                 catch (Exception ex)
                 {
@@ -184,11 +195,11 @@ namespace FlyDisk
                         : new ReadSpeeds(state.LastDeliveredMBps, state.PeakDeliveredMBps,
                             state.LastSourceMBps, state.PeakSourceMBps)
                     : CurrentSpeeds(state, 0, 0);
-                frames.Add(new Frame(engine, stats, speeds, error));
+                frames.Add(new Frame(target, stats, speeds, error));
             }
 
             // 已经消失的会话：丢掉它的采样状态，避免字典越攒越大
-            foreach (TargetService gone in _speedStates.Keys.Where(e => !engines.Contains(e)).ToList())
+            foreach (object gone in _speedStates.Keys.Where(k => !targets.Exists(t => Equals(t.Key, k))).ToList())
             {
                 _speedStates.Remove(gone);
             }
@@ -198,7 +209,7 @@ namespace FlyDisk
             {
                 foreach (Frame frame in frames)
                 {
-                    if (ReferenceEquals(frame.Engine, _selected)) { selected = frame; break; }
+                    if (Equals(frame.Target.Key, _selected.Key)) { selected = frame; break; }
                 }
             }
             if (selected == null && frames.Count > 0) selected = frames[0];
@@ -222,14 +233,14 @@ namespace FlyDisk
         /// <summary>
         /// 会话集合变化时重建「选择盘」下拉；只选中/显示一块盘，不改变任何引擎状态。
         /// </summary>
-        private void SyncDiskPicker(List<TargetService> engines)
+        private void SyncDiskPicker(List<InspectorTarget> targets)
         {
-            bool changed = engines.Count != _engines.Count;
+            bool changed = targets.Count != _targets.Count;
             if (!changed)
             {
-                for (int i = 0; i < engines.Count; i++)
+                for (int i = 0; i < targets.Count; i++)
                 {
-                    if (!ReferenceEquals(engines[i], _engines[i])) { changed = true; break; }
+                    if (!Equals(targets[i].Key, _targets[i].Key)) { changed = true; break; }
                 }
             }
 
@@ -237,27 +248,27 @@ namespace FlyDisk
             {
                 _syncingPicker = true;
                 cmbDisk.Items.Clear();
-                foreach (TargetService engine in engines)
+                foreach (InspectorTarget target in targets)
                 {
-                    cmbDisk.Items.Add(new DiskItem { Engine = engine, Text = DescribeEngine(engine) });
+                    cmbDisk.Items.Add(new DiskItem { Target = target, Text = target.Label });
                 }
 
-                int index = _selected == null ? -1 : engines.FindIndex(e => ReferenceEquals(e, _selected));
-                if (index < 0 && engines.Count > 0) index = 0;
+                int index = _selected == null ? -1 : targets.FindIndex(t => Equals(t.Key, _selected.Key));
+                if (index < 0 && targets.Count > 0) index = 0;
                 cmbDisk.SelectedIndex = index;
-                _selected = index >= 0 ? engines[index] : null;
+                _selected = index >= 0 ? targets[index] : null;
                 _syncingPicker = false;
-                _engines = engines;
+                _targets = targets;
             }
 
             // 只有一块盘时把整条选择栏藏起来，界面与单盘时完全一致
-            bool showPicker = engines.Count > 1;
+            bool showPicker = targets.Count > 1;
             diskBar.Visible = showPicker;
             lblDiskPicker.Visible = showPicker;
             cmbDisk.Visible = showPicker;
         }
 
-        private static string DescribeEngine(TargetService engine)
+        public static string DescribeEngine(TargetService engine)
         {
             BlockSourceInfo? info = engine.SourceInfo;
             if (engine.LocalDiskNumber < 0 || info == null)
@@ -282,7 +293,7 @@ namespace FlyDisk
                 }
 
                 Frame frame = frames[i];
-                sb.AppendLine(DescribeEngine(frame.Engine));
+                sb.AppendLine(frame.Target.Label);
                 sb.AppendLine(frame.Error != null
                     ? Locale.T("insp.b.snapshotFailed", frame.Error)
                     : RenderDetail(frame.Stats!, frame.Speeds));

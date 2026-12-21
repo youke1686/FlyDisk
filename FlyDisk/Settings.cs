@@ -75,6 +75,9 @@ namespace FlyDisk
             Bind("settings.groupRemote", groupBoxRemote);
             Bind("settings.remotePort", lblRemotePort);
             Bind("settings.remoteAddress", lblRemoteAddress);
+            Bind("settings.groupAutoStart", groupBoxAutoStart);
+            Bind("settings.autoStartEnable", chkAutoStart);
+            Bind("settings.autoStartChooseDisks", btnAutoStartDisks);
 
             LocalizationManager.Apply(this);
         }
@@ -97,10 +100,12 @@ namespace FlyDisk
             // 底部估算与 L2 摘要都含数字，不在 TextBindings 里；切语言时跟着重刷
             RefreshL2Summary();
             UpdateMemoryEstimate();
+            RefreshAutoStartSummary();
         }
 
         private void Settings_Load(object sender, EventArgs e)
         {
+            _config.AutoStartDiskIdentities ??= new List<string>();
             txtListenAddress.Text = _config.ListenAddress;
             numListenPort.Value = ClampDecimal(_config.ListenPort, numListenPort.Minimum, numListenPort.Maximum);
             chkAutoIscsiLogin.Checked = _config.EnableAutoIscsiLogin;
@@ -133,8 +138,91 @@ namespace FlyDisk
             numRemotePort.Value = ClampDecimal(_config.RemoteListenPort, numRemotePort.Minimum, numRemotePort.Maximum);
             txtRemoteAddress.Text = _config.RemotePeerAddress;
 
+            chkAutoStart.Checked = _config.AutoStartEnabled;
+
             RefreshL2Summary();
-            UpdateValueLabels();
+            UpdateMemoryEstimate();
+            RefreshAutoStartSummary();
+        }
+
+        /// <summary>
+        /// 开机自启的盘摘要：把配置里保存的盘身份（`型号|序列号`）翻成可读盘名；
+        /// 当前不在本机的盘标「未连接（…）」。设置窗口的选盘框改的是同一个列表。
+        /// </summary>
+        private void RefreshAutoStartSummary()
+        {
+            List<string> identities = (_config.AutoStartDiskIdentities ?? new List<string>())
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (identities.Count == 0)
+            {
+                lblAutoStartSummary.Text = Locale.T("settings.autoStartSummaryNone");
+                return;
+            }
+
+            var byIdentity = new Dictionary<string, PhysicalDiskInfo>(StringComparer.Ordinal);
+            try
+            {
+                foreach (PhysicalDiskInfo info in PhysicalDiskHandle.Enumerate())
+                {
+                    string id = PhysicalDiskHandle.DescribeIdentity(info);
+                    if (!string.IsNullOrEmpty(id)) byIdentity[id] = info;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"设置：枚举磁盘用于自动启动摘要失败：{ex.Message}");
+            }
+
+            var names = identities.ConvertAll(id => byIdentity.TryGetValue(id, out PhysicalDiskInfo? info)
+                ? DiskText.Full(info)
+                : Locale.T("disk.notConnected", DiskText.Identity(id)));
+            lblAutoStartSummary.Text = Locale.T("settings.autoStartSummary", identities.Count,
+                string.Join(Environment.NewLine, names));
+        }
+
+        /// <summary>「选择自动加速的盘…」：与「启动加速」同一个多选选盘框（显示 L2 同盘冲突）。</summary>
+        private void btnAutoStartDisks_Click(object? sender, EventArgs e)
+        {
+            List<PhysicalDiskInfo> disks;
+            try
+            {
+                disks = PhysicalDiskHandle.Enumerate();
+            }
+            catch (Exception ex)
+            {
+                Dialogs.Fail(this, Locale.T("dialog.fail.enumerateDisk"), Locale.T("main.msg.enumerateFailed", ex.Message));
+                return;
+            }
+
+            if (disks.Count == 0)
+            {
+                Dialogs.Notice(this, Locale.T("dialog.notice.noDisks"), Locale.T("main.msg.noDisks"));
+                return;
+            }
+
+            var l2CacheDiskByTarget = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (L2DiskConfig entry in _config.L2Disks)
+            {
+                if (!entry.Enabled) continue;
+                if (string.IsNullOrWhiteSpace(entry.DiskIdentity)) continue;
+                if (string.IsNullOrWhiteSpace(entry.CacheVolume)) continue;
+                int number = PhysicalDiskHandle.GetL2CacheDiskNumber(true, entry.CacheVolume);
+                if (number >= 0) l2CacheDiskByTarget[entry.DiskIdentity] = number;
+            }
+
+            List<string> preselect = (_config.AutoStartDiskIdentities ?? new List<string>()).ToList();
+            using var pick = new PickerForm(disks, preselect, l2CacheDiskByTarget, okTextKey: "common.ok");
+            if (pick.ShowDialog(this) != DialogResult.OK) return;
+
+            // 整体替换为新列表（不就地改原列表）：外面拿着 working 副本，取消设置时不应漏回全局配置
+            _config.AutoStartDiskIdentities = pick.SelectedDisks
+                .ConvertAll(PhysicalDiskHandle.DescribeIdentity)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            RefreshAutoStartSummary();
         }
 
         private static decimal ClampDecimal(decimal value, decimal min, decimal max)
@@ -275,6 +363,16 @@ namespace FlyDisk
 
         private void btnSave_Click(object sender, EventArgs e)
         {
+            // 开机自启必须先选盘：勾了开关却没选任何盘 ⇒ 明确提示，不关闭窗口、不保存
+            bool autoStartEnabled = chkAutoStart.Checked;
+            bool hasAutoStartDisk = (_config.AutoStartDiskIdentities ?? new List<string>())
+                .Any(id => !string.IsNullOrWhiteSpace(id));
+            if (autoStartEnabled && !hasAutoStartDisk)
+            {
+                Dialogs.Notice(this, Locale.T("settings.title"), Locale.T("settings.msg.autoStartNeedDisks"));
+                return;
+            }
+
             string listenAddress = string.IsNullOrWhiteSpace(txtListenAddress.Text)
                 ? "127.0.0.1"
                 : txtListenAddress.Text.Trim();
@@ -307,6 +405,8 @@ namespace FlyDisk
 
             _config.RemoteListenPort = (int)numRemotePort.Value;
             _config.RemotePeerAddress = txtRemoteAddress.Text.Trim();
+
+            _config.AutoStartEnabled = autoStartEnabled;
 
             // L2 的每盘条目由「L2 管理」直接改在 _config.L2Disks 上；这里不覆盖。
             DialogResult = DialogResult.OK;
