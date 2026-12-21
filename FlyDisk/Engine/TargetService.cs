@@ -81,6 +81,16 @@ namespace FlyDisk.Engine
 
         /// <summary>克隆盘号（未加速 / 已停止时为空）</summary>
         public IReadOnlyList<int> CloneDiskNumbers => Volatile.Read(ref _cloneDiskNumbers);
+
+        /// <summary>
+        /// 克隆盘数据卷当前盘符（如 <c>"F:"</c>）；未加速 / 未识别到为空串。
+        /// 来源：Windows 自动还原的盘符，或本引擎在 Windows 未还原时自动补分的盘符
+        /// （见 <see cref="VolumeOccupancy.EnsureCloneVolumeDriveLetter"/>）。
+        /// </summary>
+        public string CloneDriveLetter { get; private set; } = string.Empty;
+
+        /// <summary>首选克隆盘符（上次记忆的 / 源盘原盘符），仅在 Windows 未自动还原盘符时用</summary>
+        private readonly string _preferredCloneLetter;
         private ISCSITarget? _target;
         private ISCSIServer? _server;
         private readonly object _lifecycleLock = new();
@@ -106,9 +116,10 @@ namespace FlyDisk.Engine
         /// </summary>
         private readonly IscsiInitiator _initiator = new();
 
-        public TargetService(DiskConfig config)
+        public TargetService(DiskConfig config, string preferredCloneLetter = "")
         {
             _config = config;
+            _preferredCloneLetter = preferredCloneLetter ?? string.Empty;
         }
 
         /// <summary>target 是否正在提供块设备</summary>
@@ -391,6 +402,15 @@ namespace FlyDisk.Engine
                 // **不通过就抛专用异常** ⇒ 调用方整批终止（这是"加速完了盘却用不了"唯一的自动发现点）。
                 string? cloneProblem = CheckCloneDisk(disksBeforeMount);
                 if (cloneProblem != null) throw new IscsiCloneCheckException(cloneProblem);
+
+                // 克隆盘已联机：等 Windows 把原盘符还原到克隆卷上；若挂载数据库记录损坏 / 盘符被占用
+                // 导致 Windows 没分配（实测重启后会出现：卷在线却无盘符 ⇒ 此电脑里看不到），在这里兜底分配一个。
+                CloneDriveLetter = string.Empty;
+                foreach (int cloneDisk in _cloneDiskNumbers)
+                {
+                    string letter = VolumeOccupancy.EnsureCloneVolumeDriveLetter(cloneDisk, _preferredCloneLetter);
+                    if (letter.Length > 0) CloneDriveLetter = letter;
+                }
             }
             else
             {
@@ -500,6 +520,13 @@ namespace FlyDisk.Engine
         {
             if (!IsRunning) return !IsStopping;
 
+            // 关机增强：在拆 iSCSI 会话 / 停 target 之前，先尽力把克隆盘上各卷的写缓冲刷下去
+            // （降低"摘盘早于 NTFS 刷卷"丢失尚未下发的写的风险；失败只落诊断日志，绝不阻塞关机）。
+            foreach (int cloneDisk in CloneDiskNumbers)
+            {
+                VolumeOccupancy.FlushVolumesForShutdown(cloneDisk);
+            }
+
             try
             {
                 // 先按正常路径摘一次自动挂载的会话（登不出去也不影响后面）。结果只用于日志区分。
@@ -550,6 +577,67 @@ namespace FlyDisk.Engine
             {
                 try { _initiator.Disconnect(); }
                 catch (Exception ex) { LogService.DebugFile($"强制停止：后台摘除 iSCSI 会话失败：{ex.Message}"); }
+            });
+
+            return EngineResult.Success;
+        }
+
+        /// <summary>
+        /// 【自动安全停止】正常停止因「iSCSI 会话登出失败」被拒时，自动执行的收尾方案：
+        /// 先记下占用诊断 → 尽力刷新并卸载克隆盘所有卷（NTFS 缓冲落盘、盘符退场）→
+        /// 再试一次登出 → 无论登出是否成功，都按 <see cref="ForceStop"/> 同一套链完成收尾
+        /// （停 target、关 LUN 后端、判空闲、提交 L2 账本、释放缓存、关源盘句柄并保持脱机），
+        /// 最后在后台再次尝试登出/撤门户。残留会话由下次启动的 CleanupStale 兜底清理。
+        ///
+        /// 与直接「强制停止」相比，多了"先刷卷 + 卸载卷 + 再登出一次"这一步：尽量降低 NTFS 尚未下发的写
+        /// 因提前摘盘而丢失的风险，并让多数被文件句柄占住的场景能干净退场。
+        /// </summary>
+        public EngineResult ForceStopSafely()
+        {
+            lock (_lifecycleLock) return ForceStopSafelyCore();
+        }
+
+        private EngineResult ForceStopSafelyCore()
+        {
+            if (!IsRunning) return EngineResult.Success;
+
+            TraceSourceDiskAttributes();
+
+            // 占用诊断 + 刷新/卸载卷：只对克隆盘（本地形态）；best-effort，不影响后续收尾
+            foreach (int cloneDisk in CloneDiskNumbers)
+            {
+                try
+                {
+                    LogService.DebugFile($"自动安全停止：磁盘 {cloneDisk} 占用诊断：{VolumeOccupancy.DescribeOccupants(cloneDisk, 2000)}");
+                }
+                catch (Exception ex)
+                {
+                    LogService.DebugFile($"自动安全停止：占用诊断失败（忽略）：{ex.Message}");
+                }
+                VolumeOccupancy.FlushAndDismountVolumesForStop(cloneDisk);
+            }
+
+            // 卷卸载后再试一次正常登出：有时这一步就能过，会话也干净退场
+            try
+            {
+                bool logoutOk = _initiator.Disconnect();
+                LogService.DebugFile(logoutOk
+                    ? "自动安全停止：卸载卷后 iSCSI 会话登出成功。"
+                    : "自动安全停止：卸载卷后 iSCSI 会话仍登不出去，按计划强制收尾。");
+            }
+            catch (Exception ex)
+            {
+                LogService.DebugFile($"自动安全停止：登出尝试异常（继续收尾）：{ex.Message}");
+            }
+
+            // 与 ForceStopCore 相同的完整收尾：不做连接守卫、不做空闲预检；
+            // 若仍有在途命令，StopCore 内部 2 秒判空闲失败时会落脏账本（下次启动要求校验）。
+            StopCore(restoreDeviceState: false);
+
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { _initiator.Disconnect(); }
+                catch (Exception ex) { LogService.DebugFile($"自动安全停止：后台摘除 iSCSI 会话失败：{ex.Message}"); }
             });
 
             return EngineResult.Success;

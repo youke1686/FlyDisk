@@ -62,19 +62,80 @@ namespace FlyDisk
         /// <summary>
         ///  The main entry point for the application.
         /// </summary>
+        /// <param name="args">
+        /// 命令行参数。用户手动双击启动时为空；计划任务 <c>\FlyDisk\AutoStart</c> 登录触发时会带
+        /// <c>--autostart</c>（<see cref="AutoStartService.AutoStartSwitch"/>）：进入"自动等盘 + 自动加速"流程。
+        /// </param>
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            // ===== 后台服务相关入口（必须在 UI / 单实例初始化之前分流）=====
+            // --service：由 SCM 拉起，无界面引擎宿主（开机即跑，不等登录）
+            if (Array.Exists(args, a => string.Equals(a, FlyDisk.Service.SvcConst.ServiceArg, StringComparison.OrdinalIgnoreCase)))
+            {
+                FlyDisk.Service.ServiceRuntime.RunAsService();
+                return;
+            }
+            // --install-service / --uninstall-service：命令行安装/卸载（界面菜单走同一套 ServiceManager）
+            if (Array.Exists(args, a => string.Equals(a, FlyDisk.Service.SvcConst.InstallArg, StringComparison.OrdinalIgnoreCase)))
+            {
+                RunServiceCli(install: true);
+                return;
+            }
+            if (Array.Exists(args, a => string.Equals(a, FlyDisk.Service.SvcConst.UninstallArg, StringComparison.OrdinalIgnoreCase)))
+            {
+                RunServiceCli(install: false);
+                return;
+            }
+            // --sync-tasks：按当前配置与服务安装状态同步登录计划任务（AutoStart / Tray），无界面、写完日志即退出
+            if (Array.Exists(args, a => string.Equals(a, "--sync-tasks", StringComparison.OrdinalIgnoreCase)))
+            {
+                DiskConfig cfgs = ConfigService.Load();
+                bool synced = AutoStartService.Ensure(cfgs.AutoStartEnabled, out string syncError);
+                LogService.DebugFile("命令行同步登录任务：" + (synced ? "ok" : syncError));
+                Environment.ExitCode = synced ? 0 : 1;
+                return;
+            }
+
+            bool autoStart = Array.Exists(args,
+                a => string.Equals(a, AutoStartService.AutoStartSwitch, StringComparison.OrdinalIgnoreCase));
+            // --tray：登录后由 \FlyDisk\Tray 任务拉起，服务模式下只留托盘图标、不弹主窗口
+            bool trayOnly = Array.Exists(args,
+                a => string.Equals(a, AutoStartService.TraySwitch, StringComparison.OrdinalIgnoreCase));
+
             // 单实例：已经有本程序在跑（**不管它是哪个路径下的 exe**）⇒ 请它把主窗口叫到前台，
             // 本进程什么都不做直接退出。放在所有初始化之前——第二个实例不该碰配置、日志或任何盘。
+            // 自动启动（--autostart）/ 托盘自启（--tray）遇到已有实例时**不要抢前台**：用户可能正开着窗口，直接退出即可。
             using var singleInstance = new Mutex(initiallyOwned: false, SingleInstanceMutexName, out bool createdNew);
             if (!createdNew)
             {
-                // 先给"下一个抢前台的调用者"预授权：否则已有实例作为后台进程调 SetForegroundWindow
-                // 只会闪一下任务栏、窗口不会真到前面来（Windows 的前台抢占限制）。
-                AllowSetForegroundWindow(ASFW_ANY);
-                PostMessage(HWND_BROADCAST, ActivateWindowMessage, IntPtr.Zero, IntPtr.Zero);
+                if (!autoStart && !trayOnly)
+                {
+                    // 先给"下一个抢前台的调用者"预授权：否则已有实例作为后台进程调 SetForegroundWindow
+                    // 只会闪一下任务栏、窗口不会真到前面来（Windows 的前台抢占限制）。
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    PostMessage(HWND_BROADCAST, ActivateWindowMessage, IntPtr.Zero, IntPtr.Zero);
+                }
                 return;
+            }
+
+            // 后台服务已安装可用 ⇒ 界面以「客户端模式」运行（只渲染/转发，不再自己碰磁盘引擎）
+            bool serviceAvailable = FlyDisk.Service.ServiceIpcClient.IsServiceAvailable();
+            if (autoStart && serviceAvailable)
+            {
+                LogService.DebugFile("自动启动：后台服务已在运行并接管加速，登录任务无需重复拉起。");
+                return;
+            }
+            bool serviceClient = !autoStart && serviceAvailable;
+            // 托盘任务残留但服务已不存在（例如服务被手工卸载）：回退为正常显示主窗口，别让用户找不到入口
+            bool startInTray = trayOnly && serviceClient;
+            if (trayOnly)
+            {
+                LogService.DebugFile($"托盘自启：serviceClient={serviceClient} startInTray={startInTray} exe={Environment.ProcessPath}");
+            }
+            if (trayOnly && !serviceClient)
+            {
+                LogService.DebugFile("托盘自启：后台服务不可用，回退为普通窗口启动。");
             }
 
             ApplicationConfiguration.Initialize();
@@ -109,11 +170,13 @@ namespace FlyDisk
             ThemeManager.Initialize();
 
             // 桌面快捷方式图标：用户在**自己桌面**放了指向本 exe 的快捷方式时，把图标换成当前主题那枚
-            // （没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 Initialize 之后。
-            ShortcutIcon.Update();
+            //（没有就什么都不做，快捷方式由用户自建）。要主题先定下来才知道用哪枚，故放在 Initialize 之后。
+            // 自动启动（--autostart）走快速路径：快捷方式图标是纯外观、不挡加速，跳过（下次手动启动会补刷）。
+            if (!autoStart) ShortcutIcon.Update();
 
             // 帮助文档：把嵌进 exe 的那份写一份到数据目录（每次启动覆盖写，保证与当前版本一致，见 HelpDocument）。
-            HelpDocument.EnsureExtracted();
+            // 自动启动同样跳过：打开帮助时 HelpDocument.Open() 本来就会先刷一份最新的，不必挡在等盘前面。
+            if (!autoStart) HelpDocument.EnsureExtracted();
 
             // 语言：**只在首次打开时**按系统语言检测一次，结果写入配置，之后以配置为准（见 后续待办.md 第八节第 8 条）。
             // 必须赶在任何窗体构造之前定下来——窗体是在构造时取词的。
@@ -135,7 +198,9 @@ namespace FlyDisk
             }
             Locale.SetLanguage(config.Language);
 
-            // 出厂重置必须让用户看见：不能静默把配置 / 状态清掉
+            // 出厂重置必须让用户看见：不能静默把配置 / 状态清掉。
+            // 自动启动（--autostart）串里不弹模态框（会卡住登录桌面）——只写诊断日志并退出，
+            // 让用户下次手动打开程序时再处理。
             if (ConfigService.LastResetReason.Length > 0 || StateService.LastResetReason.Length > 0)
             {
                 string details = string.Empty;
@@ -147,14 +212,25 @@ namespace FlyDisk
                 {
                     details += Locale.T("main.msg.factoryResetState", StateService.LastResetReason);
                 }
+                if (autoStart)
+                {
+                    LogService.DebugFile("自动启动：检测到配置 / 状态出厂重置，已中止本次自动启动（请手动打开程序处理）。");
+                    return;
+                }
                 Dialogs.Notice(null, Locale.T("dialog.factoryReset"),
                     Locale.T("main.msg.factoryReset", details.TrimEnd()));
             }
 
             // 首次打开：使用前风险确认。只有「同意并继续」才进入主界面；
             // 「不同意，退出」/ 关窗 = 直接退出，不触碰任何磁盘状态。
+            // 自动启动时用户尚未同意条款 ⇒ 不弹窗、不自动启动，直接退出。
             if (!state.WarningAccepted)
             {
+                if (autoStart)
+                {
+                    LogService.DebugFile("自动启动：尚未确认使用前提示，已中止本次自动启动。");
+                    return;
+                }
                 using var warning = new WarningForm();
                 if (warning.ShowDialog() != DialogResult.OK) return;
                 state.WarningAccepted = true;
@@ -166,6 +242,12 @@ namespace FlyDisk
             {
                 if (!state.RiskBypassAccepted)
                 {
+                    if (autoStart)
+                    {
+                        // 风险开关开着但尚未确认：自动启动不替他确认，也不擅自改配置，直接退出
+                        LogService.DebugFile("自动启动：AllowRiskBypass 尚未确认，已中止本次自动启动。");
+                        return;
+                    }
                     using var risk = new RiskBypassForm();
                     if (risk.ShowDialog() != DialogResult.OK)
                     {
@@ -190,16 +272,79 @@ namespace FlyDisk
 
             // 旧布局 L2 缓存：新版不再支持、也不再迁移。启动时先问用户是否删除；
             // 选「否」= 直接退出（不在带着旧缓存的情况下继续跑）。
-            if (!L2Manage.PromptRemoveLegacyCaches(config)) return;
+            // 自动启动时走无交互版本：存在旧缓存 ⇒ 不弹窗、不删除，直接退出本次自动启动。
+            if (!L2Manage.PromptRemoveLegacyCaches(config, interactive: !autoStart))
+            {
+                if (autoStart) LogService.DebugFile("自动启动：发现旧布局 L2 缓存，已中止本次自动启动。");
+                return;
+            }
 
             // 旧版本的 L2 账本格式：不迁移，直接问「清空 / 退出」。
-            if (!L2Manage.PromptRemoveIncompatibleLedgers(config)) return;
+            if (!L2Manage.PromptRemoveIncompatibleLedgers(config, interactive: !autoStart))
+            {
+                if (autoStart) LogService.DebugFile("自动启动：发现旧版本 L2 账本，已中止本次自动启动。");
+                return;
+            }
 
             // 崩溃 / 强杀残留：上次进程被杀时，iSCSI 会话与发现门户还留在系统里。启动期幂等清理一次
             // （服务没在跑时内部直接跳过；任何失败都只记日志、不拦启动）。
-            IscsiInitiator.CleanupStale(config.TargetIqn, config.ListenAddress, config.ListenPort);
+            // 后台服务客户端模式**不能做**：正在运行的服务的本地 iSCSI 会话/target 正是我们要连的东西，
+            // 清理会把服务的会话登出、门户删掉。
+            if (!serviceClient)
+            {
+                IscsiInitiator.CleanupStale(config.TargetIqn, config.ListenAddress, config.ListenPort);
+            }
 
-            Application.Run(new Form1());
+            Application.Run(new Form1(autoStart, serviceHost: false, serviceClient: serviceClient, startInTray: startInTray));
+            LogService.DebugFile("界面：消息循环结束，进程退出。");
+        }
+
+        /// <summary>--install-service / --uninstall-service：命令行安装/卸载后台服务（结果写入 service-cli.log，退出码 0/1）</summary>
+        private static void RunServiceCli(bool install)
+        {
+            bool ok;
+            string result;
+            try
+            {
+                if (install)
+                {
+                    string exePath = Environment.ProcessPath ?? string.Empty;
+                    ok = FlyDisk.Service.ServiceManager.Install(exePath, out string error);
+                    result = ok ? "install ok" : "install failed: " + error;
+                    if (ok)
+                    {
+                        // 服务接管开机加速：把登录计划任务清掉（AutoStartService 检测到服务已安装会删除它）
+                        DiskConfig cfg = ConfigService.Load();
+                        AutoStartService.Ensure(cfg.AutoStartEnabled, out _);
+                    }
+                }
+                else
+                {
+                    ok = FlyDisk.Service.ServiceManager.Uninstall(out string error);
+                    result = ok ? "uninstall ok" : "uninstall failed: " + error;
+                    if (ok)
+                    {
+                        // 卸载后回退到登录计划任务方式
+                        DiskConfig cfg = ConfigService.Load();
+                        if (cfg.AutoStartEnabled) AutoStartService.Apply(true, out _);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                result = "exception: " + ex.Message;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(ServiceConstants.DataDirectory);
+                File.AppendAllText(Path.Combine(ServiceConstants.DataDirectory, "service-cli.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {result}{Environment.NewLine}");
+            }
+            catch { /* 结果文件写不了也不影响退出码 */ }
+            LogService.DebugFile("命令行：" + result);
+            Environment.ExitCode = ok ? 0 : 1;
         }
 
         private static void ReportCrash(Exception? ex)

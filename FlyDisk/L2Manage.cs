@@ -101,8 +101,8 @@ namespace FlyDisk
         /// **「否」= 退出软件**（返回 false），避免带着一份无法解释的旧缓存继续跑。
         /// 删除失败只报错、**不拦启动**——旧文件已不再被任何代码读取，不应把用户卡死在启动阶段。
         /// </summary>
-        /// <returns>true = 可以继续启动；false = 用户选择退出</returns>
-        public static bool PromptRemoveLegacyCaches(DiskConfig config)
+        /// <returns>true = 可以继续启动；false = 用户选择退出（或 <paramref name="interactive"/> 为 false 时发现旧缓存直接中止）</returns>
+        public static bool PromptRemoveLegacyCaches(DiskConfig config, bool interactive = true)
         {
             List<string> dirs;
             try
@@ -117,6 +117,13 @@ namespace FlyDisk
             }
 
             if (dirs.Count == 0) return true;
+
+            // 无交互模式（登录自动启动）：不弹窗、不动文件，直接判失败让调用方中止本次自动启动
+            if (!interactive)
+            {
+                LogService.DebugFile($"无交互启动：发现旧布局 L2 缓存（{dirs.Count} 处），中止：{string.Join(" | ", dirs)}");
+                return false;
+            }
 
             string list = string.Join(Environment.NewLine, dirs);
             int legacyChoice = Dialogs.Choose(null, Locale.T("dialog.legacyL2Found"),
@@ -157,8 +164,8 @@ namespace FlyDisk
         /// 与旧布局的区别：旧布局是"文件放错了位置"，这里是"当前目录里的文件格式太旧"。
         /// **清空失败 = 退出程序**：不解决的话，那块盘下次启动仍然会失败。
         /// </summary>
-        /// <returns>true = 可以继续启动；false = 用户选择退出 / 清空失败</returns>
-        public static bool PromptRemoveIncompatibleLedgers(DiskConfig config)
+        /// <returns>true = 可以继续启动；false = 用户选择退出 / 清空失败（或 <paramref name="interactive"/> 为 false 时发现旧账本直接中止）</returns>
+        public static bool PromptRemoveIncompatibleLedgers(DiskConfig config, bool interactive = true)
         {
             List<L2CacheInfo> dirs;
             try
@@ -173,6 +180,14 @@ namespace FlyDisk
             }
 
             if (dirs.Count == 0) return true;
+
+            // 无交互模式（登录自动启动）：不弹窗、不动文件，直接判失败让调用方中止本次自动启动
+            if (!interactive)
+            {
+                LogService.DebugFile(
+                    $"无交互启动：发现旧版本 L2 账本（{dirs.Count} 处），中止：{string.Join(" | ", dirs.ConvertAll(d => d.Directory))}");
+                return false;
+            }
 
             string list = string.Join(Environment.NewLine, dirs.ConvertAll(d => d.Directory));
             int choice = Dialogs.Choose(null, Locale.T("dialog.incompatibleL2Found"),

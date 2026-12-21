@@ -18,3 +18,6 @@ Desktop.ini
 docs/软著/
 OSS_text.cs
 docs/测试报告
+
+# 本地构建产物
+publish_new/
